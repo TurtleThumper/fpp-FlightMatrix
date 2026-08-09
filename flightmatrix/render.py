@@ -71,24 +71,30 @@ class Canvas:
                     self.set_pixel(x + dx, y + dy, color)
 
     def text(self, x: int, y: int, text: str, font: BitmapFont,
-             color: tuple[int, int, int], clip_x: int = 0, clip_w: int | None = None) -> int:
+             color: tuple[int, int, int], clip_x: int = 0, clip_w: int | None = None,
+             bold: bool = False) -> int:
         """Blit text, honouring a horizontal clip window so scrolled rows stay
-        inside their own column band. Returns the x after the last glyph."""
+        inside their own column band. Returns the x after the last glyph.
+
+        bold=True smears each lit pixel one column right, making strokes 2px
+        wide; the per-glyph advance grows by 1 so glyphs do not merge."""
         clip_right = self.width if clip_w is None else clip_x + clip_w
+        extra = 1 if bold else 0
         cx = x
         for char in text:
             rows = font.glyph(char)
             # Cheap reject for glyphs entirely outside the window, which matters
             # when a long scrolling string is mostly off-panel.
-            if cx + len(rows[0]) > clip_x and cx < clip_right:
+            if cx + len(rows[0]) + extra > clip_x and cx < clip_right:
                 for dy, row in enumerate(rows):
                     for dx, cell in enumerate(row):
                         if cell != "#":
                             continue
-                        px = cx + dx
-                        if clip_x <= px < clip_right:
-                            self.set_pixel(px, y + dy, color)
-            cx += font.advance(char)
+                        for bx in range(dx, dx + 1 + extra):  # dx, and dx+1 when bold
+                            px = cx + bx
+                            if clip_x <= px < clip_right:
+                                self.set_pixel(px, y + dy, color)
+            cx += font.advance(char) + extra
         return cx
 
     def to_png(self) -> bytes:
@@ -263,8 +269,9 @@ class Renderer:
 
         if mode == "clock":
             stamp = time.strftime("%H:%M", time.localtime(now))
-            x = max(0, (self.width - FONT_LARGE.text_width(stamp)) // 2)
-            c.text(x, (self.height - 7) // 2 - 4, stamp, FONT_LARGE, self.theme.text)
+            # Bold (2px strokes) so the clock reads clearly across the room.
+            x = max(0, (self.width - FONT_LARGE.text_width(stamp, bold=True)) // 2)
+            c.text(x, (self.height - 7) // 2 - 4, stamp, FONT_LARGE, self.theme.text, bold=True)
             # Caller can override the sub-label (e.g. "OPENSKY LIMIT") so a
             # rate-limited display does not read as empty sky.
             sub = label or "NO TRAFFIC"

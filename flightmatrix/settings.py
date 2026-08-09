@@ -45,6 +45,10 @@ DEFAULTS = {
     "AeroApiCacheDays": "30",
     "AeroApiMaxEntries": "10000",
     "AutoStart": "0",
+    # Active hours: only poll OpenSky between these local times (HH:MM). Empty =
+    # always on. Saves the daily credit budget while nobody is watching.
+    "ActiveStart": "",
+    "ActiveEnd": "",
 }
 
 
@@ -166,6 +170,38 @@ class Settings:
         if value <= 0:
             return 40.0
         return value * KM_PER_MILE if self.units() == "mi" else value
+
+    # -- active hours -----------------------------------------------------
+
+    @staticmethod
+    def _parse_hhmm(s: str) -> int | None:
+        """'HH:MM' -> minutes since midnight, or None if empty/invalid."""
+        s = (s or "").strip()
+        if not s:
+            return None
+        try:
+            h, m = s.split(":")
+            h, m = int(h), int(m)
+        except (ValueError, AttributeError):
+            return None
+        if 0 <= h < 24 and 0 <= m < 60:
+            return h * 60 + m
+        return None
+
+    def is_active(self, minutes_of_day: int) -> bool:
+        """Whether the plugin should be polling at this local time-of-day.
+
+        Empty/invalid/equal start & end means always on. A window where start <
+        end is same-day (e.g. 07:00-23:00); start > end wraps past midnight
+        (e.g. 22:00-06:00).
+        """
+        start = self._parse_hhmm(self.str("ActiveStart"))
+        end = self._parse_hhmm(self.str("ActiveEnd"))
+        if start is None or end is None or start == end:
+            return True
+        if start < end:
+            return start <= minutes_of_day < end
+        return minutes_of_day >= start or minutes_of_day < end
 
     def rgb(self, key: str, default: tuple[int, int, int] = (255, 255, 255)) -> tuple[int, int, int]:
         value = self.str(key).strip().lstrip("#")

@@ -44,6 +44,17 @@ $rateOptions = Array(
     "Effectively unlimited (5000)"   => "5000",
 );
 
+// Active-hours dropdowns: 12h labels, 24h "HH:MM" values on the hour.
+// "Always on" ("") disables the schedule.
+$timeOptions = Array("Always on" => "");
+for ($h = 0; $h < 24; $h++) {
+    $ampm = $h < 12 ? "AM" : "PM";
+    $h12 = $h % 12; if ($h12 == 0) $h12 = 12;
+    $timeOptions[sprintf("%d:00 %s", $h12, $ampm)] = sprintf("%02d:00", $h);
+}
+// The "until" list is the same but does not need the "Always on" entry.
+$endTimeOptions = $timeOptions;
+
 // A handful of the countries zippopotam.us covers, US first since that is the
 // common case. Full list: https://api.zippopotam.us
 $countryOptions = Array(
@@ -120,6 +131,14 @@ $unitLabel = $currentUnits === "km" ? "kilometers" : "miles";
    about 4000 requests/day, so polling faster than every ~22s exhausts it and the API starts
    returning 429 (the panel then shows OPENSKY LIMIT until the budget resets). 30s is the
    floor; the daemon enforces it and backs off automatically if it ever gets rate-limited.</p>
+<p>Active hours:
+   <?php PrintSettingSelect("ActiveStart", "ActiveStart", 0, 0, "", $timeOptions, "fpp-FlightMatrix"); ?>
+   to
+   <?php PrintSettingSelect("ActiveEnd", "ActiveEnd", 0, 0, "", $endTimeOptions, "fpp-FlightMatrix"); ?><br />
+   Only poll OpenSky between these local times, so credits are not wasted overnight. Leave the
+   first as "Always on" to poll around the clock. Outside the window the panel shows OFF HOURS
+   (or goes blank/releases, per your idle setting) and makes no API calls. A window like
+   7:00 AM to 11:00 PM is typical; you can also wrap past midnight (e.g. 6:00 AM to 2:00 AM).</p>
 </fieldset>
 </div>
 

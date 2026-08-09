@@ -169,10 +169,11 @@ class BitmapFont:
     def advance(self, char: str) -> int:
         return self.glyph_width(char) + self.spacing
 
-    def text_width(self, text: str) -> int:
+    def text_width(self, text: str, bold: bool = False) -> int:
         if not text:
             return 0
-        return sum(self.advance(c) for c in text) - self.spacing
+        extra = 1 if bold else 0
+        return sum(self.advance(c) + extra for c in text) - self.spacing
 
     def fits(self, text: str, pixels: int) -> bool:
         return self.text_width(text) <= pixels

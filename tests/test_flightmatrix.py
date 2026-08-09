@@ -254,6 +254,46 @@ class TestStateVectorParsing(unittest.TestCase):
         self.assertIsNone(OpenSky._parse(["a1b2c3", "X"]))
 
 
+class TestActiveHours(unittest.TestCase):
+    def setUp(self):
+        self.path = pathlib.Path(tempfile.mkdtemp()) / "plugin.fpp-FlightMatrix"
+
+    def cfg(self, start, end):
+        self.path.write_text(f'ActiveStart = "{start}"\nActiveEnd = "{end}"\n')
+        return Settings.load(self.path)
+
+    def test_always_on_when_unset(self):
+        self.path.write_text("")
+        c = Settings.load(self.path)
+        self.assertTrue(c.is_active(3 * 60))   # 03:00
+        self.assertTrue(c.is_active(15 * 60))
+
+    def test_same_day_window(self):
+        c = self.cfg("07:00", "23:00")
+        self.assertFalse(c.is_active(6 * 60 + 59))   # 06:59 before
+        self.assertTrue(c.is_active(7 * 60))         # 07:00 start inclusive
+        self.assertTrue(c.is_active(22 * 60 + 59))   # 22:59 inside
+        self.assertFalse(c.is_active(23 * 60))       # 23:00 end exclusive
+        self.assertFalse(c.is_active(2 * 60))        # 02:00 overnight off
+
+    def test_overnight_window(self):
+        c = self.cfg("22:00", "06:00")
+        self.assertTrue(c.is_active(23 * 60))        # 23:00 inside
+        self.assertTrue(c.is_active(1 * 60))         # 01:00 inside (wrapped)
+        self.assertFalse(c.is_active(12 * 60))       # noon off
+        self.assertTrue(c.is_active(22 * 60))        # start inclusive
+        self.assertFalse(c.is_active(6 * 60))        # end exclusive
+
+    def test_equal_start_end_is_always_on(self):
+        c = self.cfg("09:00", "09:00")
+        self.assertTrue(c.is_active(9 * 60))
+        self.assertTrue(c.is_active(20 * 60))
+
+    def test_bad_values_are_always_on(self):
+        c = self.cfg("nonsense", "25:99")
+        self.assertTrue(c.is_active(4 * 60))
+
+
 class TestRateLimit(unittest.TestCase):
     def _sky(self, resp):
         class FakeSession:
@@ -464,6 +504,28 @@ class TestRenderer(unittest.TestCase):
         ga = aircraft("abc", 41.1)
         ga.callsign = "N355TH"
         self.assertEqual(r._headline(ga, FlightInfo("N355TH")), "N355TH")
+
+    def test_bold_clock_is_heavier_than_plain(self):
+        r = Renderer(64, 32)
+        plain = r.render_idle("clock", now=1770000000)
+        plain_lit = sum(1 for b in plain if b)
+        # Re-render (canvas is reused) and count the bold version by drawing it.
+        from flightmatrix.render import Canvas
+        from flightmatrix.font import FONT_LARGE
+        c1 = Canvas(64, 32); c1.text(0, 0, "16:32", FONT_LARGE, (255, 255, 255))
+        c2 = Canvas(64, 32); c2.text(0, 0, "16:32", FONT_LARGE, (255, 255, 255), bold=True)
+        self.assertGreater(sum(1 for b in c2.buf if b), sum(1 for b in c1.buf if b))
+        self.assertTrue(plain_lit > 0)
+
+    def test_bold_text_is_wider(self):
+        from flightmatrix.font import FONT_LARGE
+        self.assertGreater(FONT_LARGE.text_width("16:32", bold=True),
+                           FONT_LARGE.text_width("16:32"))
+
+    def test_off_hours_and_limit_labels_render(self):
+        r = Renderer(64, 32)
+        self.assertTrue(any(r.render_idle("clock", now=1770000000, label="OFF HOURS")))
+        self.assertTrue(any(r.render_idle("clock", now=1770000000, label="OPENSKY LIMIT")))
 
     def test_png_dump_has_a_png_header(self):
         r = Renderer(64, 32)

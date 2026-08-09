@@ -190,7 +190,8 @@ class FlightMatrix:
         try:
             while self.running:
                 now = time.time()
-                if now >= next_poll:
+                active = self._within_active_hours(now)
+                if active and now >= next_poll:
                     self.poll()
                     # After a 429, wait out the backoff window before polling
                     # again; otherwise the normal interval.
@@ -199,7 +200,7 @@ class FlightMatrix:
                     else:
                         next_poll = now + self.poll_interval
 
-                self.draw(now)
+                self.draw(now, off_hours=not active)
 
                 # Sleep the remainder of the frame, never a negative amount.
                 time.sleep(max(0.0, self.frame_interval - (time.time() - now)))
@@ -207,8 +208,15 @@ class FlightMatrix:
             self.shutdown()
         return 0
 
-    def draw(self, now: float) -> None:
-        current = self.selector.current
+    def _within_active_hours(self, now: float) -> bool:
+        lt = time.localtime(now)
+        return self.cfg.is_active(lt.tm_hour * 60 + lt.tm_min)
+
+    def draw(self, now: float, off_hours: bool = False) -> None:
+        # Outside the configured active hours, behave as if nothing is overhead
+        # (we deliberately are not polling) so the panel idles instead of showing
+        # a stale aircraft.
+        current = None if off_hours else self.selector.current
 
         if current is None and self.idle_mode == "release":
             # Give the panel back so sequences can use it while nothing is overhead.
@@ -223,9 +231,14 @@ class FlightMatrix:
             self.overlay_enabled = True
 
         if current is None:
-            # Distinguish "genuinely nothing overhead" from "we can't see because
-            # OpenSky is rate-limiting us" - the latter looked like empty sky.
-            label = "OPENSKY LIMIT" if self.rate_limited_until > now else None
+            # Distinguish "genuinely nothing overhead" from off-hours or from
+            # OpenSky rate-limiting us - both previously looked like empty sky.
+            if off_hours:
+                label = "OFF HOURS"
+            elif self.rate_limited_until > now:
+                label = "OPENSKY LIMIT"
+            else:
+                label = None
             frame = self.renderer.render_idle(self.idle_mode, now, label=label)
         else:
             frame = self.renderer.render_flight(current, self.info, now)
