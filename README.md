@@ -99,7 +99,7 @@ Only dependency is `python3-requests`. The renderer is stdlib-only on purpose.
 
 ### FPP Plugin
 
-Search for this json file in the top of the SPP Plugin Page. 
+Search for this json file in the top of the FPP Plugin Page. 
 https://github.com/TurtleThumper/fpp-FlightMatrix/blob/main/pluginInfo.json
 
 ## Setup
@@ -258,3 +258,8 @@ Learned deploying against 9.5.3, coded defensively for both old and new builds:
 An RTL-SDR feeding dump1090 removes the API limits, the auth, and the lag entirely.
 `opensky.py` is deliberately behind a two-symbol interface (`Aircraft`, `fetch()`) so a
 `dump1090.py` sibling drops in without the renderer or selector changing.
+
+## Upcoming Features
+
+- More panel layout sizes of 2x2 and 2x4 and 3x4
+- Add Airline logos for the flights to the larger layouts
