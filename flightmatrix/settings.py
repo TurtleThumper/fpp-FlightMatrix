@@ -38,7 +38,7 @@ DEFAULTS = {
     "IdleMode": "blank",
     "OpenSkyClientId": "",
     "OpenSkyClientSecret": "",
-    "PollIntervalSec": "15",
+    "PollIntervalSec": "30",
     "AeroApiEnabled": "0",
     "AeroApiKey": "",
     "AeroApiDailyCap": "100",

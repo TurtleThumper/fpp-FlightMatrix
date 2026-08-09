@@ -115,9 +115,11 @@ $unitLabel = $currentUnits === "km" ? "kilometers" : "miles";
    per day and will not sustain a continuous display.</p>
 <p>Client ID: <?php PrintSettingTextSaved("OpenSkyClientId", 0, 0, 64, 40, "fpp-FlightMatrix", ""); ?></p>
 <p>Client secret: <?php PrintSettingTextSaved("OpenSkyClientSecret", 0, 0, 64, 40, "fpp-FlightMatrix", ""); ?></p>
-<p>Poll interval (seconds): <?php PrintSettingTextSaved("PollIntervalSec", 0, 0, 5, 5, "fpp-FlightMatrix", "15"); ?><br />
-   15 seconds is a reasonable floor. OpenSky updates state vectors every 5 seconds for
-   authenticated clients, 10 for anonymous.</p>
+<p>Poll interval (seconds): <?php PrintSettingTextSaved("PollIntervalSec", 0, 0, 5, 5, "fpp-FlightMatrix", "30"); ?><br />
+   Do not go below 30 for a display that runs all day. OpenSky's authenticated budget is
+   about 4000 requests/day, so polling faster than every ~22s exhausts it and the API starts
+   returning 429 (the panel then shows OPENSKY LIMIT until the budget resets). 30s is the
+   floor; the daemon enforces it and backs off automatically if it ever gets rate-limited.</p>
 </fieldset>
 </div>
 

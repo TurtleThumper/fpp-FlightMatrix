@@ -13,7 +13,8 @@ from flightmatrix import geocode
 from flightmatrix.aeroapi import AeroAPI, FlightInfo
 from flightmatrix.geocode import GeocodeError
 from flightmatrix.font import FONT_4X5, FONT_5X7, FONT_LARGE, FONT_SMALL
-from flightmatrix.opensky import Aircraft, OpenSky, bearing_deg, bounding_box, haversine_km
+from flightmatrix.opensky import (Aircraft, OpenSky, OpenSkyRateLimited, bearing_deg,
+                                  bounding_box, haversine_km)
 from flightmatrix.render import Renderer, compass, format_altitude, scroll_offset
 from flightmatrix.selector import Selector, SelectorConfig
 from flightmatrix.settings import Settings
@@ -251,6 +252,31 @@ class TestStateVectorParsing(unittest.TestCase):
 
     def test_truncated_vector_is_dropped(self):
         self.assertIsNone(OpenSky._parse(["a1b2c3", "X"]))
+
+
+class TestRateLimit(unittest.TestCase):
+    def _sky(self, resp):
+        class FakeSession:
+            def get(self, url, params=None, headers=None, timeout=0):
+                return resp
+        auth = type("A", (), {"anonymous": True, "headers": lambda self: {},
+                              "invalidate": lambda self: None})()
+        return OpenSky(auth, 41.0, -112.0, 40, session=FakeSession())
+
+    def test_429_raises_with_retry_after(self):
+        resp = type("R", (), {"status_code": 429,
+                              "headers": {"X-Rate-Limit-Retry-After-Seconds": "14489"},
+                              "json": lambda self: {}, "raise_for_status": lambda self: None})()
+        with self.assertRaises(OpenSkyRateLimited) as ctx:
+            self._sky(resp).fetch()
+        self.assertEqual(ctx.exception.retry_after, 14489)
+
+    def test_429_defaults_when_header_missing(self):
+        resp = type("R", (), {"status_code": 429, "headers": {},
+                              "json": lambda self: {}, "raise_for_status": lambda self: None})()
+        with self.assertRaises(OpenSkyRateLimited) as ctx:
+            self._sky(resp).fetch()
+        self.assertEqual(ctx.exception.retry_after, 60)
 
 
 class TestSelector(unittest.TestCase):

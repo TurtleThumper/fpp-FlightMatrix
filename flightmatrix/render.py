@@ -255,7 +255,8 @@ class Renderer:
             self.canvas.hline(0, y, filled, self.theme.accent)
             self.canvas.hline(0, y + 1, filled, self.theme.accent)
 
-    def render_idle(self, mode: str = "blank", now: float | None = None) -> bytes:
+    def render_idle(self, mode: str = "blank", now: float | None = None,
+                    label: str | None = None) -> bytes:
         now = now if now is not None else time.time()
         c = self.canvas
         c.clear()
@@ -264,9 +265,11 @@ class Renderer:
             stamp = time.strftime("%H:%M", time.localtime(now))
             x = max(0, (self.width - FONT_LARGE.text_width(stamp)) // 2)
             c.text(x, (self.height - 7) // 2 - 4, stamp, FONT_LARGE, self.theme.text)
-            label = "NO TRAFFIC"
-            lx = max(0, (self.width - FONT_SMALL.text_width(label)) // 2)
-            c.text(lx, (self.height - 7) // 2 + 6, label, FONT_SMALL, self.theme.dim)
+            # Caller can override the sub-label (e.g. "OPENSKY LIMIT") so a
+            # rate-limited display does not read as empty sky.
+            sub = label or "NO TRAFFIC"
+            lx = max(0, (self.width - FONT_SMALL.text_width(sub)) // 2)
+            c.text(lx, (self.height - 7) // 2 + 6, sub, FONT_SMALL, self.theme.dim)
 
         return bytes(c.buf)
 

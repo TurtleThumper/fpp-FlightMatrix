@@ -19,13 +19,17 @@ import requests
 
 from .aeroapi import AeroAPI, FlightInfo
 from .auth import OpenSkyAuth
-from .opensky import OpenSky
+from .opensky import OpenSky, OpenSkyRateLimited
 from .output import OverlayError, OverlayOutput
 from .render import Renderer, Theme
 from .selector import Selector, SelectorConfig
 from .settings import KM_PER_MILE, Settings, cache_dir, log_dir, pid_file, state_file
 
 log = logging.getLogger("flightmatrix")
+
+# Longest we sleep in one go after a 429. If OpenSky asks for hours, we still
+# re-check this often in case the budget frees up sooner.
+RATE_LIMIT_RECHECK_CAP = 1800  # 30 minutes
 
 
 def setup_logging() -> None:
@@ -67,7 +71,9 @@ class FlightMatrix:
         self.output = OverlayOutput(cfg.str("OverlayModel"), session=self.session)
         self.renderer: Renderer | None = None
 
-        self.poll_interval = max(5, cfg.int("PollIntervalSec", 15))
+        # OpenSky's authenticated budget is ~4000 credits/day, so anything under
+        # ~22s cannot sustain 24/7 operation. Default to 30s and floor it there.
+        self.poll_interval = max(30, cfg.int("PollIntervalSec", 30))
         self.frame_interval = 1.0 / max(1, cfg.int("Fps", 20))
         self.idle_mode = cfg.str("IdleMode", "blank").lower()
 
@@ -75,6 +81,9 @@ class FlightMatrix:
         self.last_poll: float = 0.0
         self.last_error: str = ""
         self.overlay_enabled = False
+        # When rate-limited, back off until this monotonic time before polling
+        # again (capped per-recheck below), and remember it for the display.
+        self.rate_limited_until: float = 0.0
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -122,6 +131,16 @@ class FlightMatrix:
         try:
             aircraft = self.sky.fetch()
             self.last_error = ""
+            self.rate_limited_until = 0.0
+        except OpenSkyRateLimited as exc:
+            # Back off for the window OpenSky asked for (capped so we still
+            # re-check periodically), and say so plainly instead of showing
+            # "no traffic" as if the sky were empty.
+            self.rate_limited_until = time.time() + min(exc.retry_after, RATE_LIMIT_RECHECK_CAP)
+            mins = max(1, exc.retry_after // 60)
+            self.last_error = f"OpenSky rate limit hit; backing off ~{mins} min (raise poll interval)"
+            log.warning("OpenSky rate limited, retry after %ss", exc.retry_after)
+            aircraft = []
         except requests.RequestException as exc:
             self.last_error = f"OpenSky: {exc}"
             log.warning("OpenSky poll failed: %s", exc)
@@ -173,7 +192,12 @@ class FlightMatrix:
                 now = time.time()
                 if now >= next_poll:
                     self.poll()
-                    next_poll = now + self.poll_interval
+                    # After a 429, wait out the backoff window before polling
+                    # again; otherwise the normal interval.
+                    if self.rate_limited_until > now:
+                        next_poll = self.rate_limited_until
+                    else:
+                        next_poll = now + self.poll_interval
 
                 self.draw(now)
 
@@ -199,7 +223,10 @@ class FlightMatrix:
             self.overlay_enabled = True
 
         if current is None:
-            frame = self.renderer.render_idle(self.idle_mode, now)
+            # Distinguish "genuinely nothing overhead" from "we can't see because
+            # OpenSky is rate-limiting us" - the latter looked like empty sky.
+            label = "OPENSKY LIMIT" if self.rate_limited_until > now else None
+            frame = self.renderer.render_idle(self.idle_mode, now, label=label)
         else:
             frame = self.renderer.render_flight(current, self.info, now)
 

@@ -24,6 +24,16 @@ MS_TO_KT = 1.94384
 log = logging.getLogger(__name__)
 
 
+class OpenSkyRateLimited(RuntimeError):
+    """OpenSky returned HTTP 429. Carries the retry-after in seconds so the
+    caller can back off instead of hammering (which is what exhausts the daily
+    credit budget in the first place)."""
+
+    def __init__(self, retry_after: int):
+        super().__init__(f"OpenSky rate limited, retry after {retry_after}s")
+        self.retry_after = retry_after
+
+
 @dataclass
 class Aircraft:
     icao24: str
@@ -92,6 +102,18 @@ class OpenSky:
             log.warning("OpenSky returned 401, refreshing token and retrying")
             self.auth.invalidate()
             resp = self.session.get(STATES_URL, params=params, headers=self.auth.headers(), timeout=20)
+
+        if resp.status_code == 429:
+            # Daily credit budget or short-term rate limit exceeded. OpenSky tells
+            # us how long to wait; honour it rather than polling into a wall.
+            retry_after = resp.headers.get("X-Rate-Limit-Retry-After-Seconds") \
+                or resp.headers.get("Retry-After") or "60"
+            try:
+                retry_after = int(retry_after)
+            except (TypeError, ValueError):
+                retry_after = 60
+            raise OpenSkyRateLimited(retry_after)
+
         resp.raise_for_status()
 
         payload = resp.json()
