@@ -1,0 +1,12 @@
+[
+{ "name": "FlightMatrix Start",
+  "script": "start.sh",
+  "args": [
+  ]
+},
+{ "name": "FlightMatrix Stop",
+  "script": "stop.sh",
+  "args": [
+  ]
+}
+]

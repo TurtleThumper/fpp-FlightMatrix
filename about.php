@@ -1,0 +1,67 @@
+<div id="flightmatrixAbout" class="settings">
+<fieldset>
+<legend>FlightMatrix</legend>
+
+<p>FlightMatrix shows live information about aircraft flying over your location on an FPP
+matrix. It polls the OpenSky Network for ADS-B state vectors, picks the most interesting
+aircraft in range, optionally enriches it with airline and route data from FlightAware
+AeroAPI, and renders the result into a Pixel Overlay Model.</p>
+
+<h3>Setup</h3>
+<p>Everything is on <b>FlightMatrix - Setup</b>. There is no Save button; fields auto-save when
+they lose focus.</p>
+<ol>
+<li>Pick the <b>Pixel Overlay Model</b> for your panel. On a PocketScroller this is the
+    auto-created <code>LED Panels</code> model (the default). Verify the geometry:
+    <code>curl -X PUT -d '{"RGB":[255,0,0]}' "http://localhost/api/overlays/model/LED%20Panels/fill"</code>
+    should turn the whole panel red.</li>
+<li>Set your location: enter a <b>postal code</b> and press <b>Look Up</b>, or type
+    latitude/longitude directly.</li>
+<li>Choose <b>units</b> (miles/km) and a <b>search radius</b>.</li>
+<li>Set the <b>altitude floor</b>. Low shows nearby general-aviation traffic (usually no
+    route); ~10000 ft favors airliners, which carry airline, route and aircraft type.</li>
+<li>Register an API client on your OpenSky account page and paste the client id and secret.</li>
+<li>Optionally add a FlightAware AeroAPI key for airline, route and aircraft type.</li>
+<li>Press <b>Restart</b>. Tick <b>Start automatically when FPP starts</b> to survive reboots.</li>
+</ol>
+
+<h3>Triggering from playlists</h3>
+<p>The plugin registers two FPP commands, <b>FlightMatrix Start</b> and <b>FlightMatrix Stop</b>,
+so the display can be turned on and off from playlists, schedules and events. Commands are
+only picked up after <code>fppd</code> restarts following install.</p>
+
+<h3>How it draws</h3>
+<p>FlightMatrix writes RGB pixels straight into the overlay model's shared-memory buffer
+(<code>/dev/shm/FPP-Model-Overlay-Buffer-&lt;model&gt;</code>) and sets the dirty flag, which is
+the supported path for external programs. It does not touch channel data directly and does
+not restart <code>fppd</code>. When the model state is set back to Disabled, sequences take the
+panel back. The daemon runs as root (fppd creates the buffer as root) via passwordless
+sudo, which stock FPP images allow.</p>
+
+<h3>What each line shows</h3>
+<p>The headline is the airline callsign as flight trackers show it (<code>SKW 3291</code>,
+<code>DAL 887</code>), taken from the ADS-B callsign itself. The route, aircraft type and
+airline detail come from AeroAPI. General-aviation aircraft usually have no filed route, so
+their line falls back to the origin airport or country even with AeroAPI enabled.</p>
+
+<h3>Data sources and cost</h3>
+<p>OpenSky requires OAuth2 client credentials as of 2026-03-18; anonymous access still works
+but is capped around 400 requests a day, which is not enough for a continuous display.
+AeroAPI bills per query, so lookups are cached on disk per callsign with a long TTL and a
+hard daily cap. Once the cap is reached, lookups stop until midnight and cached callsigns
+keep working.</p>
+
+<h3>Credits</h3>
+<p>Inspired by <a href="https://github.com/AxisNimble/TheFlightWall_OSS" target="_blank">TheFlightWall</a>
+by AxisNimble, an ESP32-driven LED wall with the same idea. This plugin shares none of that
+firmware, only the concept. Both are Apache-2.0.</p>
+
+<h3>Links</h3>
+<ul>
+<li><a href="https://github.com/TurtleThumper/fpp-FlightMatrix" target="_blank">Source and issues</a></li>
+<li><a href="https://openskynetwork.github.io/opensky-api/rest.html" target="_blank">OpenSky REST API</a></li>
+<li><a href="https://www.flightaware.com/aeroapi/portal/documentation" target="_blank">FlightAware AeroAPI</a></li>
+</ul>
+
+</fieldset>
+</div>

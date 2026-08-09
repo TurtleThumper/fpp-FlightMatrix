@@ -1,0 +1,30 @@
+{
+	"repoName": "fpp-FlightMatrix",
+	"name": "FlightMatrix",
+	"author": "Matthew Eccles (TurtleThumper)",
+	"description": "Live ADS-B flight display for an FPP matrix. Polls OpenSky for aircraft overhead, enriches with FlightAware AeroAPI, and renders to a Pixel Overlay Model. Inspired by TheFlightWall by AxisNimble.",
+	"homeURL": "https://github.com/TurtleThumper/fpp-FlightMatrix",
+	"srcURL": "https://github.com/TurtleThumper/fpp-FlightMatrix.git",
+	"bugURL": "https://github.com/TurtleThumper/fpp-FlightMatrix/issues",
+	"iconURL": "https://raw.githubusercontent.com/TurtleThumper/fpp-FlightMatrix/main/icon.png",
+	"allowUpdates": 1,
+	"versions": [
+		{
+			"minFPPVersion": "9.0",
+			"maxFPPVersion": "9.99",
+			"branch": "main",
+			"sha": ""
+		},
+		{
+			"minFPPVersion": "10.0",
+			"maxFPPVersion": "0",
+			"branch": "main",
+			"sha": ""
+		}
+	],
+	"dependencies": {
+		"python": [
+			"requests"
+		]
+	}
+}

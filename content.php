@@ -1,0 +1,205 @@
+<?php
+// FlightMatrix setup page.
+//
+// Settings live in FPP's plugin settings file (config/plugin.fpp-FlightMatrix) and
+// are read back by the Python daemon through settings.py.  Nothing here restarts
+// fppd - the daemon rereads its settings on the Restart button below.
+
+$overlayModels = Array("" => "-- none --");
+$modelJson = @file_get_contents('http://127.0.0.1/api/overlays/models');
+if ($modelJson !== false) {
+    $models = json_decode($modelJson, true);
+    foreach (is_array($models) ? $models : Array() as $m) {
+        if (!isset($m['Name']))
+            continue;
+        $label = $m['Name'];
+        if (isset($m['width']) && isset($m['height']))
+            $label .= ' (' . $m['width'] . 'x' . $m['height'] . ')';
+        // PrintSettingSelect saves the array VALUE and shows the KEY, so the
+        // label is the key and the real model name is the value. Getting this
+        // backwards saves "LED Panels (64x32)" as the model name, which then
+        // does not exist.
+        $overlayModels[$label] = $m['Name'];
+    }
+}
+
+$idleModes = Array(
+    "Blank the panel"          => "blank",
+    "Show a clock"             => "clock",
+    "Release back to sequences" => "release"
+);
+
+$unitOptions = Array("Miles" => "mi", "Kilometers" => "km");
+
+// AeroAPI daily lookup cap presets. Label is what the user sees, value is what
+// is saved (PrintSettingSelect saves the value, shows the key). Costs are rough:
+// AeroAPI bills about $0.005 per flight lookup, so the daily dollar figure is the
+// worst case before caching, which drops it toward zero for recurring flights.
+$rateOptions = Array(
+    "50 / day  (~\$0.25/day)"        => "50",
+    "100 / day  (~\$0.50/day)"       => "100",
+    "250 / day  (~\$1.25/day)"       => "250",
+    "500 / day  (~\$2.50/day)"       => "500",
+    "1000 / day  (~\$5/day)"         => "1000",
+    "Effectively unlimited (5000)"   => "5000",
+);
+
+// A handful of the countries zippopotam.us covers, US first since that is the
+// common case. Full list: https://api.zippopotam.us
+$countryOptions = Array(
+    "United States" => "us", "Canada" => "ca", "United Kingdom" => "gb",
+    "Australia" => "au", "Germany" => "de", "France" => "fr",
+    "Netherlands" => "nl", "Spain" => "es", "Italy" => "it", "Mexico" => "mx",
+);
+
+$currentUnits = ReadSettingFromFile("Units", "fpp-FlightMatrix");
+if ($currentUnits === false || $currentUnits === "")
+    $currentUnits = "mi";
+$unitLabel = $currentUnits === "km" ? "kilometers" : "miles";
+?>
+
+<div id="flightmatrixLocation" class="settings">
+<fieldset>
+<legend>Location</legend>
+
+<p>Set your location from a postal code, or enter the coordinates directly if you prefer.
+   The lookup runs once, here; the display never geocodes anything while it is running.</p>
+
+<p>Country: <?php PrintSettingSelect("Country", "Country", 0, 0, "us", $countryOptions, "fpp-FlightMatrix"); ?>
+   Postal code: <input type="text" id="fwZip" size="10" maxlength="12"
+       value="<?php $z = ReadSettingFromFile('ZipCode', 'fpp-FlightMatrix'); echo htmlspecialchars($z === false ? '' : $z); ?>">
+   <input type="button" class="buttons" value="Look Up" onclick="flightmatrixGeocode();">
+   <span id="fwGeoResult"></span></p>
+
+<p>Latitude: <?php PrintSettingTextSaved("Latitude", 0, 0, 12, 12, "fpp-FlightMatrix", "41.089"); ?>
+   Longitude: <?php PrintSettingTextSaved("Longitude", 0, 0, 12, 12, "fpp-FlightMatrix", "-112.064"); ?><br />
+   Decimal degrees. Negative longitude for the western hemisphere. Look Up overwrites both.</p>
+
+<p>Units: <?php PrintSettingSelect("Units", "Units", 0, 0, "mi", $unitOptions, "fpp-FlightMatrix", "", "flightmatrixUnitsChanged"); ?>
+   Search radius: <?php PrintSettingTextSaved("Radius", 0, 0, 6, 6, "fpp-FlightMatrix", "25"); ?>
+   <span id="fwUnitLabel"><?php echo $unitLabel; ?></span><br />
+   Aircraft further out than this are ignored. 25 miles is a good starting point; go wider
+   and you will mostly track high-altitude traffic passing over rather than anything you can
+   see out the window. Changing the units does not convert the number, so re-enter it.</p>
+
+<p>Altitude floor (ft): <?php PrintSettingTextSaved("AltFloorFt", 0, 0, 8, 8, "fpp-FlightMatrix", "500"); ?>
+   Altitude ceiling (ft): <?php PrintSettingTextSaved("AltCeilingFt", 0, 0, 8, 8, "fpp-FlightMatrix", "45000"); ?><br />
+   The ceiling filters out high-altitude overflights that are not worth showing.</p>
+</fieldset>
+</div>
+
+<br />
+
+<div id="flightmatrixDisplay" class="settings">
+<fieldset>
+<legend>Display</legend>
+<p>Pixel Overlay Model: <?php PrintSettingSelect("OverlayModel", "OverlayModel", 0, 0, "LED Panels", $overlayModels, "fpp-FlightMatrix"); ?><br />
+   Create the model first under Input/Output Setup &gt; Pixel Overlay Models. FlightMatrix writes
+   into the model's shared-memory overlay buffer, so the model geometry must match the panel.</p>
+<p>Render frame rate (fps): <?php PrintSettingTextSaved("Fps", 0, 0, 4, 4, "fpp-FlightMatrix", "20"); ?><br />
+   Only affects scroll smoothness. The panel refresh itself is handled by FPP.</p>
+<p>Accent color (hex): <?php PrintSettingTextSaved("AccentColor", 0, 0, 7, 7, "fpp-FlightMatrix", "#FFAA00"); ?>
+   Text color (hex): <?php PrintSettingTextSaved("TextColor", 0, 0, 7, 7, "fpp-FlightMatrix", "#FFFFFF"); ?></p>
+<p>When no aircraft is in range: <?php PrintSettingSelect("IdleMode", "IdleMode", 0, 0, "blank", $idleModes, "fpp-FlightMatrix"); ?></p>
+</fieldset>
+</div>
+
+<br />
+
+<div id="flightmatrixData" class="settings">
+<fieldset>
+<legend>OpenSky (positions)</legend>
+<p>OpenSky is the ADS-B position source. Since 2026-03-18 it requires OAuth2 client
+   credentials. Create an API client on your OpenSky account page and paste the values below.
+   Leaving them blank falls back to anonymous access, which is capped at roughly 400 requests
+   per day and will not sustain a continuous display.</p>
+<p>Client ID: <?php PrintSettingTextSaved("OpenSkyClientId", 0, 0, 64, 40, "fpp-FlightMatrix", ""); ?></p>
+<p>Client secret: <?php PrintSettingTextSaved("OpenSkyClientSecret", 0, 0, 64, 40, "fpp-FlightMatrix", ""); ?></p>
+<p>Poll interval (seconds): <?php PrintSettingTextSaved("PollIntervalSec", 0, 0, 5, 5, "fpp-FlightMatrix", "15"); ?><br />
+   15 seconds is a reasonable floor. OpenSky updates state vectors every 5 seconds for
+   authenticated clients, 10 for anonymous.</p>
+</fieldset>
+</div>
+
+<br />
+
+<div id="flightmatrixAero" class="settings">
+<fieldset>
+<legend>FlightAware AeroAPI (airline, route, aircraft type)</legend>
+<p>Optional. Without it the display shows callsign, altitude, speed and distance only.
+   With it you also get the airline name, origin and destination airports, and the aircraft
+   type. AeroAPI bills per query, so results are cached on disk per callsign and a hard
+   daily cap is enforced.</p>
+<p><?php PrintSettingCheckbox("Enable AeroAPI lookups", "AeroApiEnabled", 0, 0, "1", "0", "fpp-FlightMatrix", "", "0"); ?></p>
+<p>API key: <?php PrintSettingTextSaved("AeroApiKey", 0, 0, 64, 40, "fpp-FlightMatrix", ""); ?></p>
+<p>Daily lookup rate: <?php PrintSettingSelect("AeroApiDailyCap", "AeroApiDailyCap", 0, 0, "250", $rateOptions, "fpp-FlightMatrix"); ?><br />
+   How many new flights per day may be looked up. Once hit, lookups stop until midnight local
+   time and cached callsigns keep working. Costs shown are worst case before caching.</p>
+<p>Cache TTL (days): <?php PrintSettingTextSaved("AeroApiCacheDays", 0, 0, 4, 4, "fpp-FlightMatrix", "30"); ?><br />
+   The same flight number flies the same route most days, so a long TTL keeps spend near zero.
+   This is the real lever for hitting the API less - a longer TTL means cached flights are
+   reused instead of re-looked-up.</p>
+<p>Max cached flights: <?php PrintSettingTextSaved("AeroApiMaxEntries", 0, 0, 6, 6, "fpp-FlightMatrix", "10000"); ?><br />
+   Upper bound on the local cache; the oldest are dropped past this. 10000 flights is a few MB
+   and more than a single airport sees, so it rarely evicts anything.</p>
+</fieldset>
+</div>
+
+<br />
+
+<div id="flightmatrixControl" class="settings">
+<fieldset>
+<legend>Control</legend>
+<p><?php PrintSettingCheckbox("Start automatically when FPP starts", "AutoStart", 0, 0, "1", "0", "fpp-FlightMatrix", "", "0"); ?></p>
+<p>
+<input type="button" class="buttons" value="Start" onclick="flightmatrixControl('start');">
+<input type="button" class="buttons" value="Stop" onclick="flightmatrixControl('stop');">
+<input type="button" class="buttons" value="Restart" onclick="flightmatrixControl('restart');">
+<input type="button" class="buttons" value="Test Pattern" onclick="flightmatrixControl('test');">
+</p>
+<p>Settings above take effect on Restart. Test Pattern draws a labelled frame with fake
+   flight data so you can check the overlay model geometry without waiting for an aircraft.</p>
+<div id="flightmatrixControlResult"></div>
+</fieldset>
+</div>
+
+<script type="text/javascript">
+function flightmatrixUnitsChanged() {
+    $('#fwUnitLabel').text($('#Units').val() === 'km' ? 'kilometers' : 'miles');
+}
+
+function flightmatrixGeocode() {
+    var code = $.trim($('#fwZip').val());
+    if (code === '') {
+        $('#fwGeoResult').text('Enter a postal code first.');
+        return;
+    }
+    $('#fwGeoResult').text('Looking up...');
+    $.get('api/plugin/fpp-FlightMatrix/geocode/' + encodeURIComponent(code))
+        .done(function (d) {
+            if (d.status === 'OK') {
+                // The endpoint has already saved these; mirror them into the
+                // form so the page matches what is on disk without a reload.
+                $('#Latitude').val(d.latitude);
+                $('#Longitude').val(d.longitude);
+                $('#fwGeoResult').text('Found ' + d.label + ' (' + d.latitude + ', ' + d.longitude + ')');
+            } else {
+                $('#fwGeoResult').text(d.message || 'Lookup failed.');
+            }
+        })
+        .fail(function (xhr) {
+            $('#fwGeoResult').text('Lookup failed: ' + xhr.status + ' ' + xhr.statusText);
+        });
+}
+
+function flightmatrixControl(action) {
+    $('#flightmatrixControlResult').html('Working...');
+    $.get('api/plugin/fpp-FlightMatrix/' + action)
+        .done(function (data) {
+            $('#flightmatrixControlResult').html($('<div>').text(data.message ? data.message : JSON.stringify(data)));
+        })
+        .fail(function (xhr) {
+            $('#flightmatrixControlResult').html($('<div>').text('Failed: ' + xhr.status + ' ' + xhr.statusText));
+        });
+}
+</script>

@@ -1,0 +1,179 @@
+"""Read plugin settings out of FPP's plugin settings file.
+
+FPP writes plugin settings as ``Key = "value"`` lines in
+``<mediadir>/config/plugin.fpp-FlightMatrix``. WriteSettingToFile() leaves JSON
+values unquoted, so the reader here strips quotes the same way FPP's
+ReadSettingFromFile() does rather than assuming they are always present.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+PLUGIN_NAME = "fpp-FlightMatrix"
+
+KM_PER_MILE = 1.609344
+
+DEFAULTS = {
+    "ZipCode": "",
+    "Country": "us",
+    "Latitude": "41.089",
+    "Longitude": "-112.064",
+    # Distances are entered and displayed in Units; km is the internal canonical
+    # unit because that is what the geometry and OpenSky both work in.
+    "Units": "mi",
+    "Radius": "25",
+    # Superseded by Radius + Units. Still read so an existing install keeps its
+    # configured range instead of silently snapping back to the default.
+    "RadiusKm": "",
+    "AltFloorFt": "500",
+    "AltCeilingFt": "45000",
+    # FPP auto-creates one overlay model per channel output; for a panel output
+    # it is named "LED Panels". That is the sane default on a PocketScroller.
+    "OverlayModel": "LED Panels",
+    "Fps": "20",
+    "AccentColor": "#FFAA00",
+    "TextColor": "#FFFFFF",
+    "IdleMode": "blank",
+    "OpenSkyClientId": "",
+    "OpenSkyClientSecret": "",
+    "PollIntervalSec": "15",
+    "AeroApiEnabled": "0",
+    "AeroApiKey": "",
+    "AeroApiDailyCap": "100",
+    "AeroApiCacheDays": "30",
+    "AeroApiMaxEntries": "10000",
+    "AutoStart": "0",
+}
+
+
+def media_dir() -> Path:
+    return Path(os.environ.get("MEDIADIR", "/home/fpp/media"))
+
+
+def log_dir() -> Path:
+    return Path(os.environ.get("LOGDIR", str(media_dir() / "logs")))
+
+
+def plugin_data_dir() -> Path:
+    d = media_dir() / "plugindata"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def cache_dir() -> Path:
+    d = plugin_data_dir() / "fpp-FlightMatrix-cache"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def state_file() -> Path:
+    return plugin_data_dir() / "fpp-FlightMatrix-state.json"
+
+
+def pid_file() -> Path:
+    return plugin_data_dir() / "fpp-FlightMatrix.pid"
+
+
+def settings_file() -> Path:
+    return media_dir() / "config" / ("plugin." + PLUGIN_NAME)
+
+
+class Settings:
+    """Snapshot of the plugin settings, with typed accessors."""
+
+    def __init__(self, values: dict[str, str], present: set[str] | None = None):
+        self._values = values
+        # Which keys the settings file actually carried. Needed to tell "the user
+        # configured this" from "this fell back to a default", which is what the
+        # RadiusKm migration below turns on.
+        self._present = present or set()
+
+    def configured(self, key: str) -> bool:
+        return key in self._present and self._values.get(key, "") != ""
+
+    @classmethod
+    def load(cls, path: Path | None = None) -> "Settings":
+        values = dict(DEFAULTS)
+        present: set[str] = set()
+        path = path or settings_file()
+        try:
+            raw = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return cls(values, present)
+
+        for line in raw.splitlines():
+            if "=" not in line or line.lstrip().startswith("#"):
+                continue
+            key, _, value = line.partition("=")
+            key = key.strip()
+            if not key:
+                continue
+            # Match ReadSettingFromFile(): trim whitespace and surrounding quotes.
+            values[key] = value.strip().strip('"')
+            present.add(key)
+        return cls(values, present)
+
+    def str(self, key: str, default: str = "") -> str:
+        value = self._values.get(key)
+        if value is None:
+            return DEFAULTS.get(key, default)
+        # An explicitly blank setting stays blank: that is how an unset API key
+        # is distinguished from one that was never configured.
+        return value
+
+    def int(self, key: str, default: int = 0) -> int:
+        try:
+            return int(float(self.str(key)))
+        except (TypeError, ValueError):
+            return default
+
+    def float(self, key: str, default: float = 0.0) -> float:
+        try:
+            return float(self.str(key))
+        except (TypeError, ValueError):
+            return default
+
+    def bool(self, key: str, default: bool = False) -> bool:
+        value = self.str(key).strip().lower()
+        if value in ("1", "true", "yes", "on"):
+            return True
+        if value in ("0", "false", "no", "off"):
+            return False
+        return default
+
+    # -- units ------------------------------------------------------------
+
+    def units(self) -> str:
+        """'mi' or 'km'. Anything unrecognised falls back to miles."""
+        return "km" if self.str("Units").strip().lower() in ("km", "kilometers", "kilometres") else "mi"
+
+    def radius_km(self) -> float:
+        """The search radius in km, whatever unit it was entered in.
+
+        Falls back to the pre-units RadiusKm setting so upgrading an existing
+        install does not quietly reset the range.
+        """
+        # An install predating the units setting has RadiusKm and no Radius.
+        # Honour it rather than snapping the range back to the default.
+        if not self.configured("Radius") and self.configured("RadiusKm"):
+            legacy = self.float("RadiusKm", 0.0)
+            if legacy > 0:
+                return legacy
+
+        value = self.float("Radius", 25.0)
+        if value <= 0:
+            return 40.0
+        return value * KM_PER_MILE if self.units() == "mi" else value
+
+    def rgb(self, key: str, default: tuple[int, int, int] = (255, 255, 255)) -> tuple[int, int, int]:
+        value = self.str(key).strip().lstrip("#")
+        if len(value) == 3:
+            value = "".join(c * 2 for c in value)
+        if len(value) != 6:
+            return default
+        try:
+            return (int(value[0:2], 16), int(value[2:4], 16), int(value[4:6], 16))
+        except ValueError:
+            return default

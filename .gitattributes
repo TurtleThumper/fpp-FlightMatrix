@@ -1,0 +1,5 @@
+# This plugin runs on Linux (FPP). Force LF so shell script shebangs and Python
+# files never get CRLF, which would break them on the device.
+* text=auto eol=lf
+*.png binary
+*.ico binary
