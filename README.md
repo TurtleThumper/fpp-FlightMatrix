@@ -84,6 +84,8 @@ most.
 
 ## Install
 
+### Locally
+
 ```bash
 cd /home/fpp/media/plugins
 git clone https://github.com/TurtleThumper/fpp-FlightMatrix.git
@@ -94,6 +96,11 @@ Then restart `fppd` once, so it picks up `commands/descriptions.json` and the
 FlightMatrix Start / FlightMatrix Stop commands become available to playlists.
 
 Only dependency is `python3-requests`. The renderer is stdlib-only on purpose.
+
+### FPP Plugin
+
+Search for this json file in the top of the SPP Plugin Page. 
+https://github.com/TurtleThumper/fpp-FlightMatrix/blob/main/pluginInfo.json
 
 ## Setup
 
