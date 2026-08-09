@@ -13,7 +13,7 @@ Live ADS-B flight display for an FPP matrix. Polls OpenSky for aircraft overhead
 enriches with FlightAware AeroAPI, and renders to a Pixel Overlay Model.
 
 **Deployed and running** on a PocketBeagle (Kulp PocketScroller 2.0 cape, one P5 64x32 HUB75
-panel) at 192.168.10.153, FPP 9.5.3. The auto-created `LED Panels` overlay model is the panel.
+panel) on FPP 9.5.3. The auto-created `LED Panels` overlay model is the panel.
 
 ## Why this is not a port of TheFlightWall
 
