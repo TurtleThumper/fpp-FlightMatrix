@@ -185,7 +185,8 @@ class FlightMatrix:
             Theme(text=self.cfg.rgb("TextColor", (255, 255, 255)),
                   accent=self.cfg.rgb("AccentColor", (255, 170, 0))),
             units=self.cfg.units(),
-            radius_km=self.radius_km)
+            radius_km=self.radius_km,
+            clock_24=self.cfg.str("ClockFormat", "12").strip() != "12")
 
         next_poll = 0.0
         try:

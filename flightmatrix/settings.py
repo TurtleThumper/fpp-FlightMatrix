@@ -37,6 +37,7 @@ DEFAULTS = {
     "AccentColor": "#FFAA00",
     "TextColor": "#FFFFFF",
     "IdleMode": "blank",
+    "ClockFormat": "12",
     "OpenSkyClientId": "",
     "OpenSkyClientSecret": "",
     "PollIntervalSec": "30",

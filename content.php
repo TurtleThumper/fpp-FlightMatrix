@@ -29,6 +29,8 @@ $idleModes = Array(
     "Release back to sequences" => "release"
 );
 
+$clockFormats = Array("12-hour (7:40 PM)" => "12", "24-hour (19:40)" => "24");
+
 $unitOptions = Array("Miles" => "mi", "Kilometers" => "km");
 
 // Brightness presets (percent). Label shown, value saved.
@@ -120,6 +122,8 @@ $unitLabel = $currentUnits === "km" ? "kilometers" : "miles";
 <p>Accent color (hex): <?php PrintSettingTextSaved("AccentColor", 0, 0, 7, 7, "fpp-FlightMatrix", "#FFAA00"); ?>
    Text color (hex): <?php PrintSettingTextSaved("TextColor", 0, 0, 7, 7, "fpp-FlightMatrix", "#FFFFFF"); ?></p>
 <p>When no aircraft is in range: <?php PrintSettingSelect("IdleMode", "IdleMode", 0, 0, "blank", $idleModes, "fpp-FlightMatrix"); ?></p>
+<p>Clock format: <?php PrintSettingSelect("ClockFormat", "ClockFormat", 0, 0, "12", $clockFormats, "fpp-FlightMatrix"); ?><br />
+   Used by the clock idle mode. Takes effect on Restart.</p>
 </fieldset>
 </div>
 

@@ -545,6 +545,23 @@ class TestRenderer(unittest.TestCase):
         self.assertGreater(FONT_LARGE.text_width("16:32", bold=True),
                            FONT_LARGE.text_width("16:32"))
 
+    def test_clock_formats_render(self):
+        # 1770000000 = 2026-02-01 ~19:20 local depending on TZ; both modes should
+        # produce a non-blank frame without error.
+        self.assertTrue(any(Renderer(64, 32, clock_24=True).render_idle("clock", now=1770000000)))
+        self.assertTrue(any(Renderer(64, 32, clock_24=False).render_idle("clock", now=1770000000)))
+
+    def test_12h_and_24h_differ(self):
+        import time as _t
+        # Pick an afternoon UTC time and only assert the frames differ when the
+        # local hour is >= 13 (so 24h "HH" differs from 12h "H"). Guard on TZ.
+        now = 1770000000.0
+        h = _t.localtime(now).tm_hour
+        f24 = Renderer(64, 32, clock_24=True).render_idle("clock", now=now)
+        f12 = Renderer(64, 32, clock_24=False).render_idle("clock", now=now)
+        if h == 0 or h >= 13:  # 12h form visibly differs (leading digit / AM-PM)
+            self.assertNotEqual(f24, f12)
+
     def test_off_hours_and_limit_labels_render(self):
         r = Renderer(64, 32)
         self.assertTrue(any(r.render_idle("clock", now=1770000000, label="OFF HOURS")))

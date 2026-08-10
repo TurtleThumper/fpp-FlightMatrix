@@ -161,7 +161,7 @@ class Renderer:
     """
 
     def __init__(self, width: int = 64, height: int = 32, theme: Theme | None = None,
-                 units: str = "mi", radius_km: float = 40.0):
+                 units: str = "mi", radius_km: float = 40.0, clock_24: bool = True):
         self.width = width
         self.height = height
         self.theme = theme or Theme()
@@ -169,6 +169,7 @@ class Renderer:
         # The proximity bar is drawn relative to the configured search radius, so
         # a full bar always means directly overhead whatever the radius is.
         self.radius_km = radius_km if radius_km > 0 else 40.0
+        self.clock_24 = clock_24
         self.canvas = Canvas(width, height)
 
     def _distance(self, km: float) -> str:
@@ -268,10 +269,24 @@ class Renderer:
         c.clear()
 
         if mode == "clock":
-            stamp = time.strftime("%H:%M", time.localtime(now))
+            lt = time.localtime(now)
+            y = (self.height - 7) // 2 - 4
             # Bold (2px strokes) so the clock reads clearly across the room.
-            x = max(0, (self.width - FONT_LARGE.text_width(stamp, bold=True)) // 2)
-            c.text(x, (self.height - 7) // 2 - 4, stamp, FONT_LARGE, self.theme.text, bold=True)
+            if self.clock_24:
+                stamp = time.strftime("%H:%M", lt)
+                x = max(0, (self.width - FONT_LARGE.text_width(stamp, bold=True)) // 2)
+                c.text(x, y, stamp, FONT_LARGE, self.theme.text, bold=True)
+            else:
+                # 12-hour: big bold time with the leading zero stripped, plus a
+                # small AM/PM to its right, centered as a group.
+                stamp = f"{lt.tm_hour % 12 or 12}:{lt.tm_min:02d}"
+                mer = "AM" if lt.tm_hour < 12 else "PM"
+                gap = 2
+                big_w = FONT_LARGE.text_width(stamp, bold=True)
+                total = big_w + gap + FONT_SMALL.text_width(mer)
+                x = max(0, (self.width - total) // 2)
+                c.text(x, y, stamp, FONT_LARGE, self.theme.text, bold=True)
+                c.text(x + big_w + gap, y + 2, mer, FONT_SMALL, self.theme.text)
             # Caller can override the sub-label (e.g. "OPENSKY LIMIT") so a
             # rate-limited display does not read as empty sky.
             sub = label or "NO TRAFFIC"
