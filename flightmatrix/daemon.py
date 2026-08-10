@@ -68,7 +68,8 @@ class FlightMatrix:
             max_entries=cfg.int("AeroApiMaxEntries", 10000),
             enabled=cfg.bool("AeroApiEnabled"))
 
-        self.output = OverlayOutput(cfg.str("OverlayModel"), session=self.session)
+        self.output = OverlayOutput(cfg.str("OverlayModel"), session=self.session,
+                                    brightness=cfg.int("Brightness", 100))
         self.renderer: Renderer | None = None
 
         # OpenSky's authenticated budget is ~4000 credits/day, so anything under

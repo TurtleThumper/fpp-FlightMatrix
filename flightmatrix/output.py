@@ -43,7 +43,7 @@ class OverlayError(RuntimeError):
 
 class OverlayOutput:
     def __init__(self, model: str, api_base: str = FPP_API,
-                 session: requests.Session | None = None):
+                 session: requests.Session | None = None, brightness: int = 100):
         self.model = model
         # FPP's auto-created model for a panel output is literally named
         # "LED Panels", space and all, so the name has to be percent-encoded for
@@ -56,6 +56,16 @@ class OverlayOutput:
         self.width = 0
         self.height = 0
         self.bytes_per_pixel = 3
+        self.set_brightness(brightness)
+
+    def set_brightness(self, brightness: int) -> None:
+        """Scale output 1-100%. Built as a 256-entry byte translation table so
+        dimming a full frame is a single C-speed bytes.translate(), not a Python
+        loop over 6144 bytes every frame."""
+        b = max(1, min(100, brightness))
+        self.brightness = b
+        # None means full brightness: skip the translate entirely.
+        self._bright_lut = None if b >= 100 else bytes(i * b // 100 for i in range(256))
 
     # -- REST control ------------------------------------------------------
 
@@ -179,6 +189,10 @@ class OverlayOutput:
         pixels = self.width * self.height
         if len(rgb) != pixels * 3:
             raise OverlayError(f"Frame is {len(rgb)} bytes, expected {pixels * 3}")
+
+        # Apply brightness as a whole-frame byte remap (fast C-level translate).
+        if self._bright_lut is not None:
+            rgb = rgb.translate(self._bright_lut)
 
         if self.bytes_per_pixel == 3:
             self._map[HEADER_SIZE:HEADER_SIZE + len(rgb)] = rgb

@@ -31,6 +31,11 @@ $idleModes = Array(
 
 $unitOptions = Array("Miles" => "mi", "Kilometers" => "km");
 
+// Brightness presets (percent). Label shown, value saved.
+$brightnessOptions = Array();
+foreach (Array(100, 90, 80, 70, 60, 50, 40, 30, 20, 10, 5) as $b)
+    $brightnessOptions["$b%"] = "$b";
+
 // AeroAPI daily lookup cap presets. Label is what the user sees, value is what
 // is saved (PrintSettingSelect saves the value, shows the key). Costs are rough:
 // AeroAPI bills about $0.005 per flight lookup, so the daily dollar figure is the
@@ -107,6 +112,9 @@ $unitLabel = $currentUnits === "km" ? "kilometers" : "miles";
 <p>Pixel Overlay Model: <?php PrintSettingSelect("OverlayModel", "OverlayModel", 0, 0, "LED Panels", $overlayModels, "fpp-FlightMatrix"); ?><br />
    Create the model first under Input/Output Setup &gt; Pixel Overlay Models. FlightMatrix writes
    into the model's shared-memory overlay buffer, so the model geometry must match the panel.</p>
+<p>Brightness: <?php PrintSettingSelect("Brightness", "Brightness", 0, 0, "100", $brightnessOptions, "fpp-FlightMatrix"); ?><br />
+   Dims everything FlightMatrix draws, independent of FPP's global brightness. Takes effect on
+   Restart. Handy paired with active hours - run a dim clock late, full brightness by day.</p>
 <p>Render frame rate (fps): <?php PrintSettingTextSaved("Fps", 0, 0, 4, 4, "fpp-FlightMatrix", "20"); ?><br />
    Only affects scroll smoothness. The panel refresh itself is handled by FPP.</p>
 <p>Accent color (hex): <?php PrintSettingTextSaved("AccentColor", 0, 0, 7, 7, "fpp-FlightMatrix", "#FFAA00"); ?>

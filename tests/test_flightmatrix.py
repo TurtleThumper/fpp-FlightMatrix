@@ -254,6 +254,29 @@ class TestStateVectorParsing(unittest.TestCase):
         self.assertIsNone(OpenSky._parse(["a1b2c3", "X"]))
 
 
+class TestBrightness(unittest.TestCase):
+    def test_full_brightness_is_a_noop(self):
+        from flightmatrix.output import OverlayOutput
+        o = OverlayOutput("m", brightness=100)
+        self.assertIsNone(o._bright_lut)
+
+    def test_scaling_halves_values(self):
+        from flightmatrix.output import OverlayOutput
+        o = OverlayOutput("m", brightness=50)
+        # translate maps each byte to i*50//100
+        self.assertEqual(bytes([200, 100, 0]).translate(o._bright_lut), bytes([100, 50, 0]))
+
+    def test_clamped_to_1_100(self):
+        from flightmatrix.output import OverlayOutput
+        self.assertEqual(OverlayOutput("m", brightness=0).brightness, 1)
+        self.assertEqual(OverlayOutput("m", brightness=999).brightness, 100)
+
+    def test_black_stays_black(self):
+        from flightmatrix.output import OverlayOutput
+        o = OverlayOutput("m", brightness=25)
+        self.assertEqual(bytes([0, 0, 0]).translate(o._bright_lut), bytes([0, 0, 0]))
+
+
 class TestActiveHours(unittest.TestCase):
     def setUp(self):
         self.path = pathlib.Path(tempfile.mkdtemp()) / "plugin.fpp-FlightMatrix"

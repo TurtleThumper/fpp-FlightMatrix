@@ -33,6 +33,7 @@ DEFAULTS = {
     # it is named "LED Panels". That is the sane default on a PocketScroller.
     "OverlayModel": "LED Panels",
     "Fps": "20",
+    "Brightness": "100",
     "AccentColor": "#FFAA00",
     "TextColor": "#FFFFFF",
     "IdleMode": "blank",
