@@ -42,6 +42,12 @@ DEFAULTS = {
     # FPP auto-creates one overlay model per channel output; for a panel output
     # it is named "LED Panels". That is the sane default on a PocketScroller.
     "OverlayModel": "LED Panels",
+    # When on (the default), the airline mark (real logo or the bundled
+    # default - see logos.py) is drawn and a text row's window narrows or
+    # stretches to make room for it. Off skips all of that: no lookup, no
+    # download, no reserved column - every row gets the panel's full width,
+    # same as an operator this project has never heard of.
+    "ShowLogo": "1",
     "Fps": "20",
     "Brightness": "100",
     "AccentColor": "#FFAA00",

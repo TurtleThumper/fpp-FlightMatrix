@@ -17,9 +17,16 @@ from dataclasses import dataclass
 
 from .aeroapi import FlightInfo
 from .font import ARROWS, FONT_LARGE, FONT_SMALL, BitmapFont
-from .logos import LOGO_SIZE
+from .logos import BIG_LOGO_SIZE, LOGO_SIZE
 from .settings import KM_PER_MILE
 from .opensky import Aircraft
+
+# Width the row plan below is tuned for. A side logo column (see
+# logo_size_for) only gets carved out of a wider panel if there is still at
+# least this much left over for text - otherwise the mark is skipped in
+# favor of keeping the text legible, same as a panel too small even for the
+# small corner mark.
+NATIVE_TEXT_WIDTH = 64
 
 # Gap between the end of a scrolling string and the start of its repeat.
 SCROLL_GAP_PX = 8
@@ -147,6 +154,22 @@ def scroll_offset(text: str, font: BitmapFont, window_px: int, now: float) -> in
     return int((phase - SCROLL_PAUSE_SEC) * SCROLL_PX_PER_SEC) % cycle_px
 
 
+def logo_size_for(width: int, height: int) -> int:
+    """Which airline mark, if any, a panel this size has room for.
+
+    BIG_LOGO_SIZE gets a dedicated column to the right of a still
+    full-width-tuned text block, when the panel is wide enough to spare one
+    without squeezing the text below NATIVE_TEXT_WIDTH. Failing that,
+    LOGO_SIZE is the classic top-right corner mark shared with the headline
+    and route rows. 0 means the panel has no room for either.
+    """
+    if width >= NATIVE_TEXT_WIDTH + BIG_LOGO_SIZE and height >= BIG_LOGO_SIZE:
+        return BIG_LOGO_SIZE
+    if width >= LOGO_SIZE and height >= LOGO_SIZE:
+        return LOGO_SIZE
+    return 0
+
+
 def compass(bearing: float) -> str:
     return COMPASS_POINTS[int((bearing + 22.5) % 360 // 45)]
 
@@ -176,10 +199,15 @@ class Renderer:
         y 27-31  proximity bar
     Taller panels get the same rows with the bar pushed to the bottom; shorter
     ones lose rows from the bottom up.
+
+    A panel wider than NATIVE_TEXT_WIDTH + BIG_LOGO_SIZE keeps this same row
+    plan and text width, and gains a dedicated column on the right for a
+    32x32 airline mark (see logo_size_for) instead of the small corner one.
     """
 
     def __init__(self, width: int = 64, height: int = 32, theme: Theme | None = None,
-                 units: str = "mi", radius_km: float = 40.0, clock_24: bool = True):
+                 units: str = "mi", radius_km: float = 40.0, clock_24: bool = True,
+                 show_logo: bool = True):
         self.width = width
         self.height = height
         self.theme = theme or Theme()
@@ -189,6 +217,21 @@ class Renderer:
         self.radius_km = radius_km if radius_km > 0 else 40.0
         self.clock_24 = clock_24
         self.canvas = Canvas(width, height)
+        # Decided once from panel geometry (and the ShowLogo setting), not
+        # per frame - see logo_size_for. show_logo=False means no mark ever
+        # gets a reserved column at all, same as a panel too small for one.
+        self.logo_size = logo_size_for(width, height) if show_logo else 0
+        self._side_logo = self.logo_size == BIG_LOGO_SIZE
+        # The column text (headline/route/detail) actually draws into:
+        # narrowed to leave room for a side logo's dedicated column, otherwise
+        # the full panel width as before.
+        self.text_width = width - BIG_LOGO_SIZE if self._side_logo else width
+        # The stats row (distance/speed) and its bearing arrow stay pinned
+        # near NATIVE_TEXT_WIDTH rather than stretching out to text_width on
+        # a wide panel - the arrow is paired with that text, not with
+        # whatever else (a side logo's blank column, extra bare width) fills
+        # the rest of the panel.
+        self.stats_width = min(self.text_width, NATIVE_TEXT_WIDTH)
 
     def _distance(self, km: float) -> str:
         value = km if self.units == "km" else km / KM_PER_MILE
@@ -198,14 +241,17 @@ class Renderer:
         # Detail rows are 6px apart starting under the 7px headline.
         return 9 + index * 6
 
-    def _logo_clip(self, y: int, show_logo: bool) -> int:
-        """Full width, unless the logo box (top-right, rows 0..LOGO_SIZE)
-        shares this row's y position - then narrow enough to keep scrolling
-        text from passing underneath the mark. At the original LOGO_SIZE
-        only the headline row (y=0) qualified; a big enough mark reaches
-        into the route row too, so this checks by position rather than
-        hard-coding which row(s) that happens to be true for right now."""
-        return self.width - LOGO_SIZE if show_logo and y < LOGO_SIZE else self.width
+    def _corner_logo_clip(self, y: int, show_corner_logo: bool) -> int:
+        """text_width, unless the corner logo box (top-right, rows
+        0..LOGO_SIZE) shares this row's y position - then narrow enough to
+        keep scrolling text from passing underneath the mark. At the
+        original LOGO_SIZE only the headline row (y=0) qualified; a big
+        enough mark reaches into the route row too, so this checks by
+        position rather than hard-coding which row(s) that happens to be
+        true for right now. Not used at all for a side logo, which sits in
+        its own column outside text_width and so never shares a row with
+        the text in the first place."""
+        return self.text_width - LOGO_SIZE if show_corner_logo and y < LOGO_SIZE else self.text_width
 
     def _scrolled(self, y: int, text: str, font: BitmapFont,
                   color: tuple[int, int, int], now: float, window: int | None = None) -> None:
@@ -259,46 +305,100 @@ class Renderer:
 
     def render_flight(self, ac: Aircraft, info: FlightInfo, now: float | None = None,
                       logo: bytes | None = None) -> bytes:
-        """logo, if given, is a pre-cropped, pre-sized LOGO_SIZE x LOGO_SIZE
-        flat RGB buffer (see logos.logo_for_operator) composited into the
-        top-right corner - skipped if the real panel is not at least
-        LOGO_SIZE in both dimensions, same as an unmapped operator or one
-        whose art has not finished downloading yet."""
+        """logo, if given, is a pre-cropped, pre-sized flat RGB buffer (see
+        logos.logo_for_operator) sized self.logo_size x self.logo_size -
+        LOGO_SIZE for the top-right corner mark, or BIG_LOGO_SIZE for a side
+        column on a wide enough panel (see logo_size_for). Skipped entirely
+        if logo_size is 0, same as an unmapped operator or one whose art has
+        not finished downloading yet - and also skipped, on a panel using
+        the corner mark specifically, in any frame where the headline/route/
+        detail text sharing its rows would only need to scroll because the
+        mark narrowed their window; a row that already needed to scroll at
+        full width is unaffected and still narrows for it."""
         now = now if now is not None else time.time()
         c = self.canvas
         c.clear()
 
-        show_logo = logo is not None and self.width >= LOGO_SIZE and self.height >= LOGO_SIZE
-        self._scrolled(0, self._headline(ac, info), FONT_LARGE, self.theme.accent, now,
-                       window=self._logo_clip(0, show_logo))
-        self._scrolled(self._row(0), self._route(ac, info), FONT_SMALL, self.theme.text, now,
-                       window=self._logo_clip(self._row(0), show_logo))
-        self._scrolled(self._row(1), self._detail(ac, info), FONT_SMALL, self.theme.text, now,
-                       window=self._logo_clip(self._row(1), show_logo))
+        headline = self._headline(ac, info)
+        route = self._route(ac, info)
+        detail = self._detail(ac, info)
+        stats = self._stats(ac)
 
-        # The stats row keeps the right-hand 6px clear for the bearing arrow, so
-        # it gets a narrower scroll window than the rows above it.
-        stats_window = max(0, self.width - 6)
-        self._scrolled(self._row(2), self._stats(ac), FONT_SMALL, self.theme.text, now,
+        show_logo = logo is not None and self.logo_size > 0
+        # The corner mark shares its rows' own space rather than a column
+        # outside it (unlike a side logo's dedicated column), so it only
+        # gets to narrow those rows if doing so would not force a scroll
+        # that would not otherwise happen - a row already needing to scroll
+        # at full width is unaffected (narrower or not, it scrolls either
+        # way), but a row that would have fit at full width has nothing
+        # free to give up for a mark that is often just the bundled default
+        # anyway - better a legible, still line than one forced to scroll
+        # (and visually run into the mark) for a decoration.
+        corner_rows = [(y, text, font) for y, text, font in (
+            (0, headline, FONT_LARGE),
+            (self._row(0), route, FONT_SMALL),
+            (self._row(1), detail, FONT_SMALL),
+        ) if y < LOGO_SIZE]
+        narrowed_width = self.text_width - LOGO_SIZE
+        avoidable_scroll = any(narrowed_width < font.text_width(text) <= self.text_width
+                               for _, text, font in corner_rows)
+        show_corner_logo = show_logo and not self._side_logo and not avoidable_scroll
+        self._scrolled(0, headline, FONT_LARGE, self.theme.accent, now,
+                       window=self._corner_logo_clip(0, show_corner_logo))
+        self._scrolled(self._row(0), route, FONT_SMALL, self.theme.text, now,
+                       window=self._corner_logo_clip(self._row(0), show_corner_logo))
+        self._scrolled(self._row(1), detail, FONT_SMALL, self.theme.text, now,
+                       window=self._corner_logo_clip(self._row(1), show_corner_logo))
+
+        # The stats row keeps the right-hand 6px of stats_width clear for the
+        # bearing arrow, so it gets a narrower scroll window than the rows
+        # above it.
+        stats_window = max(0, self.stats_width - 6)
+        self._scrolled(self._row(2), stats, FONT_SMALL, self.theme.text, now,
                        window=stats_window)
-        c.blit(self.width - 5, self._row(2), ARROWS[compass(ac.bearing_deg)], self.theme.accent)
+        c.blit(self.stats_width - 5, self._row(2), ARROWS[compass(ac.bearing_deg)], self.theme.accent)
 
-        self._proximity_bar(ac)
+        # Full unclipped width of whichever row's own string renders widest,
+        # even one that is actually scrolling - shared by the proximity bar
+        # (how much of the row is really in use) and by a side logo's
+        # centering (see below), so both track the same notion of "where the
+        # text really ends" rather than the fixed column it is merely
+        # allowed to use.
+        widest_row_px = max(FONT_LARGE.text_width(headline), FONT_SMALL.text_width(route),
+                            FONT_SMALL.text_width(detail), FONT_SMALL.text_width(stats))
+        self._proximity_bar(ac, widest_row_px)
 
-        if show_logo:
+        if show_corner_logo:
             c.blit_rgb(self.width - LOGO_SIZE, 0, LOGO_SIZE, LOGO_SIZE, logo)
+        elif show_logo and self._side_logo:  # side logo, in its own column past text_width
+            # (show_logo and not show_corner_logo does not imply side logo -
+            # it also covers a non-fitting corner mark, which draws nothing.)
+            # Centered between wherever the text actually ends (capped to
+            # text_width - it cannot render past its own column) and the
+            # end of the buffer, rather than flush against the column edge -
+            # a short line leaves the mark more room to sit in.
+            text_end = min(widest_row_px, self.text_width)
+            gap = self.width - text_end
+            x = text_end + (gap - BIG_LOGO_SIZE) // 2
+            y = (self.height - BIG_LOGO_SIZE) // 2
+            c.blit_rgb(x, y, BIG_LOGO_SIZE, BIG_LOGO_SIZE, logo)
 
         return bytes(c.buf)
 
-    def _proximity_bar(self, ac: Aircraft) -> None:
+    def _proximity_bar(self, ac: Aircraft, widest_row_px: int) -> None:
         y = self.height - 2
         if y <= self._row(2) + 5:
             return  # not enough room on a short panel
 
-        self.canvas.hline(0, y, self.width, self.theme.dim)
+        # Capped to the model's full width - the bar reflects how much of
+        # the row is really in use rather than always stretching edge to
+        # edge, leaving the rest of the row clear to better show a logo
+        # there (see render_flight).
+        width = min(widest_row_px, self.width)
+        self.canvas.hline(0, y, width, self.theme.dim)
         # Full bar directly overhead, empty at the edge of the search radius.
         fraction = max(0.0, min(1.0, 1.0 - ac.distance_km / self.radius_km))
-        filled = int(self.width * fraction)
+        filled = int(width * fraction)
         if filled:
             self.canvas.hline(0, y, filled, self.theme.accent)
             self.canvas.hline(0, y + 1, filled, self.theme.accent)

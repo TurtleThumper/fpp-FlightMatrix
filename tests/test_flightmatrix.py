@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import io
 import pathlib
+import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import requests
 
@@ -18,10 +20,10 @@ from flightmatrix.daemon import FlightMatrix, resolve_location
 from flightmatrix.geocode import GeocodeError
 from flightmatrix.font import FONT_4X5, FONT_5X7, FONT_LARGE, FONT_SMALL
 import flightmatrix.logos as logos_module
-from flightmatrix.logos import LOGO_SIZE, logo_for_operator
+from flightmatrix.logos import BIG_LOGO_SIZE, LOGO_SIZE, is_default_logo, logo_for_operator
 from flightmatrix.opensky import (Aircraft, OpenSky, OpenSkyRateLimited, bearing_deg,
                                   bounding_box, haversine_km)
-from flightmatrix.render import Renderer, compass, format_altitude, scroll_offset
+from flightmatrix.render import Renderer, compass, format_altitude, logo_size_for, scroll_offset
 from flightmatrix.selector import Selector, SelectorConfig
 from flightmatrix.settings import Settings
 
@@ -80,6 +82,12 @@ class TestSettings(unittest.TestCase):
         cfg = Settings.load(self.path)
         self.assertEqual(cfg.int("Fps", 20), 20)
         self.assertEqual(cfg.rgb("AccentColor", (1, 2, 3)), (1, 2, 3))
+
+    def test_show_logo_defaults_on_and_can_be_turned_off(self):
+        cfg = Settings.load(self.path / "nope")  # missing file - all defaults
+        self.assertTrue(cfg.bool("ShowLogo", True))
+        self.path.write_text('ShowLogo = "0"\n')
+        self.assertFalse(Settings.load(self.path).bool("ShowLogo", True))
 
 
 class TestUnits(unittest.TestCase):
@@ -682,9 +690,9 @@ class TestLogos(unittest.TestCase):
                 return TestLogos._resp(404)
 
         session = CountingSession()
-        self.assertIsNone(logo_for_operator("ZZZ", self.cache_dir, session))
+        self.assertTrue(is_default_logo(logo_for_operator("ZZZ", self.cache_dir, session), LOGO_SIZE))
         self.assertTrue((self.cache_dir / "ZZZ.missing").exists())
-        self.assertIsNone(logo_for_operator("ZZZ", self.cache_dir, session))
+        self.assertTrue(is_default_logo(logo_for_operator("ZZZ", self.cache_dir, session), LOGO_SIZE))
         self.assertEqual(session.calls, 1)  # second call served from memory
 
     def test_missing_marker_on_disk_is_honoured_with_a_cold_memory_cache(self):
@@ -694,7 +702,8 @@ class TestLogos(unittest.TestCase):
             def get(self, url, timeout=0):
                 raise AssertionError("should not hit the network - already confirmed missing")
 
-        self.assertIsNone(logo_for_operator("JKL", self.cache_dir, ExplodingSession()))
+        rgb = logo_for_operator("JKL", self.cache_dir, ExplodingSession())
+        self.assertTrue(is_default_logo(rgb, LOGO_SIZE))
 
     def test_transient_failure_is_not_cached_and_can_be_retried(self):
         png = self._sample_png()
@@ -710,13 +719,80 @@ class TestLogos(unittest.TestCase):
                 return TestLogos._resp(200, png)
 
         session = FlakySession()
-        self.assertIsNone(logo_for_operator("MNO", self.cache_dir, session))
+        # A transient failure still shows the default mark rather than
+        # nothing, but is not cached negatively.
+        first = logo_for_operator("MNO", self.cache_dir, session)
+        self.assertTrue(is_default_logo(first, LOGO_SIZE))
         self.assertEqual(session.calls, 1)
         # Not cached negatively - a later sighting of the same operator
-        # retries instead of being stuck blank because of one bad poll.
+        # retries instead of being stuck on the default because of one bad
+        # poll, and gets the real art this time.
         rgb = logo_for_operator("MNO", self.cache_dir, session)
         self.assertIsNotNone(rgb)
+        self.assertFalse(is_default_logo(rgb, LOGO_SIZE))
         self.assertEqual(session.calls, 2)
+
+    def test_corrupt_download_falls_back_to_default_logo(self):
+        # A 200 response that is not actually a decodable image (a
+        # truncated/corrupt download, a source repo serving an HTML error
+        # page with a 200, etc.) - _to_rgb returns None, same "no real art"
+        # outcome as a confirmed-missing operator.
+        class FakeSession:
+            def get(self, url, timeout=0):
+                return TestLogos._resp(200, b"not a real image")
+
+        rgb = logo_for_operator("BAD", self.cache_dir, FakeSession())
+        self.assertTrue(is_default_logo(rgb, LOGO_SIZE))
+
+    def test_missing_pillow_falls_back_to_default_logo(self):
+        # Simulates Pillow genuinely not being installed (sys.modules["PIL"]
+        # = None makes `from PIL import Image` raise ImportError, same as a
+        # real absent package) - the default mark must still work, since it
+        # ships as pre-rendered flat RGB rather than something _to_rgb has
+        # to decode.
+        png = self._sample_png()
+
+        class FakeSession:
+            def get(self, url, timeout=0):
+                return TestLogos._resp(200, png)
+
+        with mock.patch.dict(sys.modules, {"PIL": None}):
+            rgb = logo_for_operator("NOP", self.cache_dir, FakeSession())
+        self.assertTrue(is_default_logo(rgb, LOGO_SIZE))
+
+    def test_default_logo_asset_loads_at_both_sizes_without_pil_or_network(self):
+        # The bundled default is pre-rendered flat RGB, not a PNG Pillow has
+        # to decode - it must work even when this test class's Pillow guard
+        # would otherwise skip (exercised directly here, not through
+        # logo_for_operator, so no network stub is even needed).
+        from flightmatrix.logos import _default_logo
+        small = _default_logo(LOGO_SIZE)
+        big = _default_logo(BIG_LOGO_SIZE)
+        self.assertEqual(len(small), LOGO_SIZE * LOGO_SIZE * 3)
+        self.assertEqual(len(big), BIG_LOGO_SIZE * BIG_LOGO_SIZE * 3)
+        # Not just a blank/black buffer - the silhouette actually survived.
+        self.assertTrue(any(b for b in small))
+        self.assertTrue(any(b for b in big))
+
+    def test_big_size_shares_the_raw_download_but_not_the_resized_cache(self):
+        png = self._sample_png()
+
+        class CountingSession:
+            def __init__(self):
+                self.calls = 0
+
+            def get(self, url, timeout=0):
+                self.calls += 1
+                return TestLogos._resp(200, png)
+
+        session = CountingSession()
+        small = logo_for_operator("PQR", self.cache_dir, session, size=LOGO_SIZE)
+        big = logo_for_operator("PQR", self.cache_dir, session, size=BIG_LOGO_SIZE)
+        # One raw download regardless of how many sizes are requested - the
+        # second call reuses the cached raw PNG, it doesn't refetch it.
+        self.assertEqual(session.calls, 1)
+        self.assertEqual(len(small), LOGO_SIZE * LOGO_SIZE * 3)
+        self.assertEqual(len(big), BIG_LOGO_SIZE * BIG_LOGO_SIZE * 3)
 
 
 class TestFonts(unittest.TestCase):
@@ -792,12 +868,16 @@ class TestRenderer(unittest.TestCase):
             self.assertEqual(len(r.render_flight(ac, FlightInfo("CSaaa"), now=2.0)), w * h * 3)
 
     def test_logo_composites_into_the_top_right_box(self):
+        # A short route (fits comfortably within the corner mark's budget,
+        # unlike the "UNITED STATES" fallback - see the suppression tests
+        # below) so the mark actually has room to draw.
         r = Renderer(64, 32)
         ac = aircraft("aaa", 41.1)
         ac.distance_km, ac.bearing_deg = 5.0, 200.0
+        info = FlightInfo("CSaaa", origin="SLC", destination="ATL", found=True)
         color = (200, 16, 46)
         logo = bytes(color) * (LOGO_SIZE * LOGO_SIZE)
-        frame = r.render_flight(ac, FlightInfo("CSaaa"), now=0.0, logo=logo)
+        frame = r.render_flight(ac, info, now=0.0, logo=logo)
         pixels = {(x, y) for y in range(LOGO_SIZE) for x in range(64 - LOGO_SIZE, 64)
                  if tuple(frame[(y * 64 + x) * 3:(y * 64 + x) * 3 + 3]) == color}
         self.assertTrue(pixels)
@@ -806,15 +886,58 @@ class TestRenderer(unittest.TestCase):
         r = Renderer(64, 32)
         ac = aircraft("aaa", 41.1)
         ac.distance_km, ac.bearing_deg = 5.0, 200.0
+        info = FlightInfo("CSaaa", origin="SLC", destination="ATL", found=True)
         color = (200, 16, 46)
         logo = bytes(color) * (LOGO_SIZE * LOGO_SIZE)
-        frame = r.render_flight(ac, FlightInfo("CSaaa"), now=0.0, logo=logo)
+        frame = r.render_flight(ac, info, now=0.0, logo=logo)
+        found_any = False
         for y in range(32):
             for x in range(64):
                 i = (y * 64 + x) * 3
                 if tuple(frame[i:i + 3]) == color:
+                    found_any = True
                     self.assertGreaterEqual(x, 64 - LOGO_SIZE)
                     self.assertLess(y, LOGO_SIZE)
+        self.assertTrue(found_any)  # otherwise the box checks above never ran
+
+    def test_corner_logo_suppressed_when_it_would_force_an_avoidable_scroll(self):
+        # "UNITED STATES" (64px) fits the full 64px buffer but not the 50px
+        # left after reserving the corner box - narrowing for the mark would
+        # make an otherwise-still route scroll just to make room for a
+        # decoration. The mark should be skipped and the row left at full
+        # width instead.
+        r = Renderer(64, 32)
+        ac = aircraft("aaa", 41.1)
+        ac.origin_country = "United States"
+        ac.distance_km, ac.bearing_deg = 5.0, 200.0
+        info = FlightInfo("CSaaa", found=False)
+        route = r._route(ac, info)
+        self.assertLessEqual(FONT_SMALL.text_width(route), r.width)
+        self.assertGreater(FONT_SMALL.text_width(route), r.width - LOGO_SIZE)
+
+        color = (200, 16, 46)
+        logo = bytes(color) * (LOGO_SIZE * LOGO_SIZE)
+        frame = r.render_flight(ac, info, now=0.0, logo=logo)
+        self.assertNotIn(color, {tuple(frame[i:i + 3]) for i in range(0, len(frame), 3)})
+        # And the route row does not scroll at now=0 (its opening pause) -
+        # it got the full width back, which is enough to hold it still.
+        self.assertEqual(scroll_offset(route, FONT_SMALL, r.width, 0.0), 0)
+
+    def test_corner_logo_still_shows_when_the_row_would_scroll_anyway(self):
+        # A route long enough to need scrolling even at the full 64px buffer
+        # is unaffected either way, so the mark still draws.
+        r = Renderer(64, 32)
+        ac = aircraft("aaa", 41.1)
+        ac.origin_country = "A REALLY VERY LONG COUNTRY NAME INDEED"
+        ac.distance_km, ac.bearing_deg = 5.0, 200.0
+        info = FlightInfo("CSaaa", found=False)
+        route = r._route(ac, info)
+        self.assertGreater(FONT_SMALL.text_width(route), r.width)
+
+        color = (200, 16, 46)
+        logo = bytes(color) * (LOGO_SIZE * LOGO_SIZE)
+        frame = r.render_flight(ac, info, now=0.0, logo=logo)
+        self.assertIn(color, {tuple(frame[i:i + 3]) for i in range(0, len(frame), 3)})
 
     def test_no_logo_given_does_not_crash(self):
         r = Renderer(64, 32)
@@ -831,6 +954,25 @@ class TestRenderer(unittest.TestCase):
         ac.distance_km, ac.bearing_deg = 5.0, 200.0
         color = (200, 16, 46)
         logo = bytes(color) * (LOGO_SIZE * LOGO_SIZE)
+        frame = r.render_flight(ac, FlightInfo("CSaaa"), now=0.0, logo=logo)
+        pixels = {tuple(frame[i:i + 3]) for i in range(0, len(frame), 3)}
+        self.assertNotIn(color, pixels)
+
+    def test_show_logo_false_reserves_no_room_even_on_a_wide_panel(self):
+        # A 96-wide panel would normally get a side logo column (see
+        # logo_size_for) - show_logo=False overrides that regardless of
+        # geometry, same as if the panel were too small for any mark.
+        r = Renderer(96, 32, show_logo=False)
+        self.assertEqual(r.logo_size, 0)
+        self.assertFalse(r._side_logo)
+        self.assertEqual(r.text_width, 96)
+
+    def test_show_logo_false_never_draws_even_when_art_is_given(self):
+        r = Renderer(96, 32, show_logo=False)
+        ac = aircraft("aaa", 41.1)
+        ac.distance_km, ac.bearing_deg = 5.0, 200.0
+        color = (200, 16, 46)
+        logo = bytes(color) * (BIG_LOGO_SIZE * BIG_LOGO_SIZE)
         frame = r.render_flight(ac, FlightInfo("CSaaa"), now=0.0, logo=logo)
         pixels = {tuple(frame[i:i + 3]) for i in range(0, len(frame), 3)}
         self.assertNotIn(color, pixels)
@@ -894,6 +1036,132 @@ class TestRenderer(unittest.TestCase):
         r = Renderer(64, 32)
         r.render_test_pattern()
         self.assertTrue(r.canvas.to_png().startswith(b"\x89PNG\r\n\x1a\n"))
+
+    def test_logo_size_for_picks_the_biggest_mark_that_fits(self):
+        self.assertEqual(logo_size_for(96, 32), BIG_LOGO_SIZE)  # 64 text + 32 logo, exactly
+        self.assertEqual(logo_size_for(95, 32), LOGO_SIZE)  # one short of a side column
+        self.assertEqual(logo_size_for(96, 31), LOGO_SIZE)  # side column needs height too
+        self.assertEqual(logo_size_for(64, 32), LOGO_SIZE)
+        self.assertEqual(logo_size_for(13, 13), 0)
+
+    def test_wide_panel_reserves_a_side_logo_column_and_stretches_text(self):
+        r = Renderer(96, 32)
+        self.assertEqual(r.logo_size, BIG_LOGO_SIZE)
+        self.assertEqual(r.text_width, 96 - BIG_LOGO_SIZE)
+
+    def test_narrow_panel_keeps_the_full_width_as_text(self):
+        r = Renderer(64, 32)
+        self.assertEqual(r.logo_size, LOGO_SIZE)
+        self.assertEqual(r.text_width, 64)
+
+    def test_side_logo_flush_against_the_column_when_text_fills_it(self):
+        # "UNITED STATES" (this scenario's route fallback, since aircraft()'s
+        # default FlightInfo has no origin/destination) happens to render at
+        # exactly text_width (64px) in FONT_SMALL, so there is no slack to
+        # center into and the mark sits flush - see the general centering
+        # test below for the case with room to spare.
+        w, h = 96, 32
+        r = Renderer(w, h)
+        ac = aircraft("aaa", 41.1)
+        ac.distance_km, ac.bearing_deg = 5.0, 200.0
+        color = (200, 16, 46)
+        logo = bytes(color) * (BIG_LOGO_SIZE * BIG_LOGO_SIZE)
+        frame = r.render_flight(ac, FlightInfo("CSaaa"), now=0.0, logo=logo)
+        x0, y0 = w - BIG_LOGO_SIZE, (h - BIG_LOGO_SIZE) // 2
+        pixels = {(x, y) for y in range(h) for x in range(w)
+                 if tuple(frame[(y * w + x) * 3:(y * w + x) * 3 + 3]) == color}
+        self.assertTrue(pixels)
+        for x, y in pixels:
+            self.assertGreaterEqual(x, x0)
+            self.assertGreaterEqual(y, y0)
+            self.assertLess(y, y0 + BIG_LOGO_SIZE)
+
+    def test_side_logo_centers_in_the_gap_when_text_is_short(self):
+        # Short strings on every row leave real slack between where the text
+        # actually ends and the end of the buffer - the mark should center
+        # in that gap rather than sit flush against the text_width column.
+        w, h = 96, 32
+        r = Renderer(w, h)
+        ac = aircraft("aaa", 41.1)
+        ac.callsign = "N1"  # too short to match the airline callsign pattern
+        ac.origin_country = "US"
+        ac.distance_km, ac.bearing_deg = 5.0, 200.0
+        info = FlightInfo("N1", found=False)
+        widest = max(FONT_LARGE.text_width(r._headline(ac, info)),
+                    FONT_SMALL.text_width(r._route(ac, info)),
+                    FONT_SMALL.text_width(r._detail(ac, info)),
+                    FONT_SMALL.text_width(r._stats(ac)))
+        text_end = min(widest, r.text_width)
+        gap = w - text_end
+        self.assertGreater(gap, BIG_LOGO_SIZE)  # there is real slack to center into
+        expected_x = text_end + (gap - BIG_LOGO_SIZE) // 2
+
+        color = (200, 16, 46)
+        logo = bytes(color) * (BIG_LOGO_SIZE * BIG_LOGO_SIZE)
+        frame = r.render_flight(ac, info, now=0.0, logo=logo)
+        y = h // 2  # a row through the middle of the mark
+        xs = [x for x in range(w)
+             if tuple(frame[(y * w + x) * 3:(y * w + x) * 3 + 3]) == color]
+        self.assertEqual(min(xs), expected_x)
+        self.assertEqual(max(xs), expected_x + BIG_LOGO_SIZE - 1)
+
+    def test_side_logo_replaces_the_corner_logo_not_both(self):
+        r = Renderer(96, 32)
+        ac = aircraft("aaa", 41.1)
+        ac.distance_km, ac.bearing_deg = 5.0, 200.0
+        color = (200, 16, 46)
+        logo = bytes(color) * (BIG_LOGO_SIZE * BIG_LOGO_SIZE)
+        frame = r.render_flight(ac, FlightInfo("CSaaa"), now=0.0, logo=logo)
+        # No pixel of that color sits in the old top-right corner box - the
+        # side column is the only place a wide panel's mark shows up.
+        for y in range(LOGO_SIZE):
+            for x in range(64 - LOGO_SIZE, 64):
+                i = (y * 96 + x) * 3
+                self.assertNotEqual(tuple(frame[i:i + 3]), color)
+
+    def _bar_filled_pixels(self, r: Renderer, frame: bytes) -> int:
+        y = r.height - 2
+        return sum(1 for x in range(r.width)
+                   if tuple(frame[(y * r.width + x) * 3:(y * r.width + x) * 3 + 3]) == r.theme.accent)
+
+    def test_proximity_bar_length_matches_the_widest_text_row(self):
+        # distance_km=0 puts fraction at exactly 1.0, so the filled length is
+        # the bar's full (capped) length, not some fraction of it.
+        r = Renderer(64, 32, units="mi")
+        ac = aircraft("aaa", 41.1)
+        ac.callsign = "DAL123"
+        ac.distance_km, ac.bearing_deg = 0.0, 90.0
+        info = FlightInfo("DAL123", origin="SLC", destination="ATL", found=True,
+                          aircraft_type="B738")
+        headline, route = r._headline(ac, info), r._route(ac, info)
+        detail, stats = r._detail(ac, info), r._stats(ac)
+        expected = min(max(FONT_LARGE.text_width(headline), FONT_SMALL.text_width(route),
+                           FONT_SMALL.text_width(detail), FONT_SMALL.text_width(stats)), r.width)
+        self.assertLess(expected, r.width)  # this scenario's text is short - a real cap, not a no-op
+        frame = r.render_flight(ac, info, now=0.0)
+        self.assertEqual(self._bar_filled_pixels(r, frame), expected)
+
+    def test_proximity_bar_caps_at_the_overlay_width_for_long_text(self):
+        r = Renderer(64, 32)
+        ac = aircraft("aaa", 41.1)
+        ac.origin_country = "A REALLY VERY LONG COUNTRY NAME"
+        ac.distance_km, ac.bearing_deg = 0.0, 90.0
+        info = FlightInfo("CSaaa")  # not found - route falls back to the (long) country name
+        frame = r.render_flight(ac, info, now=0.0)
+        self.assertEqual(self._bar_filled_pixels(r, frame), r.width)
+
+    def test_proximity_bar_is_not_confined_to_the_side_logo_column(self):
+        # A wide panel's bar is capped by the widest text row and the overlay
+        # width, same formula as a narrow panel - it is no longer clipped to
+        # text_width, so a long enough row can reach into the side logo's
+        # column instead of stopping dead at its edge.
+        r = Renderer(96, 32)
+        ac = aircraft("aaa", 41.1)
+        ac.origin_country = "A REALLY VERY LONG COUNTRY NAME"
+        ac.distance_km, ac.bearing_deg = 0.0, 90.0
+        info = FlightInfo("CSaaa")
+        frame = r.render_flight(ac, info, now=0.0)
+        self.assertEqual(self._bar_filled_pixels(r, frame), r.width)
 
 
 if __name__ == "__main__":

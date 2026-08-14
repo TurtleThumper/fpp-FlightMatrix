@@ -140,6 +140,11 @@ $useFppLocation = ($useFppLocation === false || $useFppLocation === '1' || $useF
 <p>When no aircraft is in range: <?php PrintSettingSelect("IdleMode", "IdleMode", 0, 0, "blank", $idleModes, "fpp-FlightMatrix"); ?></p>
 <p>Clock format: <?php PrintSettingSelect("ClockFormat", "ClockFormat", 0, 0, "12", $clockFormats, "fpp-FlightMatrix"); ?><br />
    Used by the clock idle mode. Takes effect on Restart.</p>
+<p><?php PrintSettingCheckbox("Show airline logos", "ShowLogo", 0, 0, "1", "0", "fpp-FlightMatrix", "", "1"); ?><br />
+   Draws the airline mark (a real downloaded logo, or the bundled default plane) in the
+   top-right corner or, on a wide enough panel, its own column to the right of the text.
+   Unchecking this skips the lookup entirely and gives every text row the panel's full
+   width back. Takes effect on Restart.</p>
 </fieldset>
 </div>
 

@@ -19,7 +19,7 @@ import requests
 
 from .aeroapi import AeroAPI, FlightInfo
 from .auth import OpenSkyAuth
-from .logos import logo_for_operator
+from .logos import is_default_logo, logo_for_operator
 from .opensky import OpenSky, OpenSkyRateLimited
 from .output import OverlayError, OverlayOutput
 from .render import AIRLINE_CALLSIGN, Renderer, Theme
@@ -113,10 +113,14 @@ class FlightMatrix:
         self.info = FlightInfo(callsign="")
         # The current flight's airline mark, resolved once per newly-tracked
         # callsign (see poll()) rather than the render hot path - a flat RGB
-        # buffer ready for Renderer.render_flight to blit, or None for a GA
-        # tail number, an operator with no logo available, or nothing
-        # currently tracked.
+        # buffer ready for Renderer.render_flight to blit (the real logo, or
+        # the bundled default one - see logos.logo_for_operator), or None for
+        # a GA tail number or nothing currently tracked.
         self.current_logo: bytes | None = None
+        # Which size (if any) to fetch logo_for_operator at, set from the real
+        # panel geometry once self.output is open (see run()) - 0 until then,
+        # so an operator's mark is simply not fetched rather than guessed at.
+        self.logo_size: int = 0
         self.last_poll: float = 0.0
         self.last_error: str = ""
         self.overlay_enabled = False
@@ -223,11 +227,14 @@ class FlightMatrix:
             # render.Renderer._headline) - a GA tail number does not match
             # and never even attempts a lookup, real or cached-negative.
             m = AIRLINE_CALLSIGN.match(current.callsign.strip())
-            if m:
+            if m and self.logo_size:
                 self.current_logo = logo_for_operator(m.group(1), cache_dir() / "airline_logos",
-                                                       self.session)
-                log.info("Logo for %s: %s", m.group(1),
-                        "found" if self.current_logo else "none available")
+                                                       self.session, size=self.logo_size)
+                if is_default_logo(self.current_logo, self.logo_size):
+                    log.info("No real logo for %s; showing the default mark", m.group(1))
+                else:
+                    log.info("Logo for %s: %s", m.group(1),
+                            "found" if self.current_logo else "none available")
             else:
                 self.current_logo = None
 
@@ -263,7 +270,14 @@ class FlightMatrix:
                   accent=self.cfg.rgb("AccentColor", (255, 170, 0))),
             units=self.cfg.units(),
             radius_km=self.radius_km,
-            clock_24=self.cfg.str("ClockFormat", "12").strip() != "12")
+            clock_24=self.cfg.str("ClockFormat", "12").strip() != "12",
+            show_logo=self.cfg.bool("ShowLogo", True))
+        # Single source of truth for which size (if any) to fetch
+        # logo_for_operator at - the renderer already folds panel geometry
+        # and the ShowLogo setting into this one decision (see
+        # render.logo_size_for), so poll() just reads it back rather than
+        # recomputing it and risking the two disagreeing.
+        self.logo_size = self.renderer.logo_size
 
         next_poll = 0.0
         try:

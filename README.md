@@ -76,6 +76,16 @@ has its scroll window narrowed to keep long text from scrolling underneath it; r
 down are unaffected. See "About the
 airline logos" below.
 
+### Wider panels
+
+A panel at least 64+32=96px wide (any height, so long as it is at least 32px) keeps the exact
+64px-wide layout above, and gains a dedicated 32x32 column to the right of it for a bigger
+version of the airline mark - instead of the small 14x14 corner one - vertically centered in
+the panel's height. Text still uses the full 64px it always has; the extra width is the mark's
+alone, not shared with any row, so nothing needs to narrow around it the way the small corner
+mark does. A panel wide enough for the small mark but not the extra 32px (under 96px) keeps the
+classic top-right corner mark instead.
+
 ### About the fonts
 
 Hand-drawn bitmaps in `flightmatrix/font.py`, not TrueType. At this size TrueType gives grey
@@ -89,6 +99,10 @@ a 5x5 arrow rather than N/NE/SW letters, which is where a misread letter would h
 most.
 
 ### About the airline logos
+
+The **Show airline logos** setting (on by default) can turn this whole feature off - no
+lookup, no download, no reserved column, every text row gets the panel's full width back,
+same as a GA tail number that never matches an airline callsign in the first place.
 
 This project doesn't ship any airline's logo art itself - it's public, and airline logos are
 trademarked. Instead, the first time a given ICAO operator code is seen (the same code the
@@ -106,21 +120,24 @@ Decoding needs Pillow (see Install below) - a genuinely optional dependency, unl
 purpose (it is only ever imported inside `flightmatrix/logos.py`, and only when actually
 processing a download): the cached result there is a flat, pre-cropped, pre-sized RGB byte
 buffer a frame just blits, no imaging library involved at render time. Without Pillow
-installed, offline, or for an operator with no logo in that repo, the flight simply shows no
-mark instead of a broken image - not a fatal error. An operator code confirmed to have no
-logo (a 404) is remembered so it isn't retried every time that airline is seen again; a
-merely transient failure (a network hiccup) is not, so it is retried on a later sighting
-instead of being stuck blank because of one bad poll. GA tail numbers, which don't match the
-airline callsign pattern at all, never reserve a logo box or attempt a lookup in the first
-place.
+installed, offline, or for an operator with no logo in that repo, the flight shows a bundled
+default mark (a plain plane silhouette, `flightmatrix/assets/default_logo_*.rgb`) instead of
+no mark at all - shipped as the same kind of pre-rendered flat RGB buffer a real logo decodes
+to, so showing it needs no Pillow either, even when Pillow is what's missing. An operator code
+confirmed to have no logo (a 404) is remembered so it isn't retried every time that airline is
+seen again; a merely transient failure (a network hiccup) is not, so it is retried on a later
+sighting instead of being stuck on the default because of one bad poll. GA tail numbers, which
+don't match the airline callsign pattern at all, never reserve a logo box or attempt a lookup
+in the first place.
 
 The downloaded art is a padded square with a lot of transparency around the actual mark, so
 it is cropped to its alpha channel's real bounding box before being downsized - filling as
-much of the tiny 14x14 box as the mark's own aspect ratio allows, composited onto black so a
-transparent source pixel matches the panel's own background rather than showing as a box.
-The downsize itself uses Pillow's LANCZOS resampling (real antialiasing, not a blocky nearest
-scale) since it happens once per operator code, not on the render hot path, so the extra
-quality is free.
+much of the tiny 14x14 (or 32x32, see "Wider panels" above) box as the mark's own aspect ratio
+allows, composited onto black so a transparent source pixel matches the panel's own background
+rather than showing as a box. The downsize itself uses Pillow's LANCZOS resampling (real
+antialiasing, not a blocky nearest scale) since it happens once per operator code, not on the
+render hot path, so the extra quality is free. The bundled default was put through this exact
+same pipeline once, offline, so it looks and sits identically to a real downloaded mark.
 
 ## Install
 
@@ -255,6 +272,7 @@ Stored in `/home/fpp/media/config/plugin.fpp-FlightMatrix`:
 | `Radius` | search radius, in `Units` (legacy `RadiusKm` still honoured) |
 | `AltFloorFt`, `AltCeilingFt` | altitude band to show |
 | `PreferAirlines` | `1` lets an in-range airline flight take over the display from GA, even a closer one |
+| `ShowLogo` | `1` (default) draws the airline mark; `0` skips the lookup and gives text rows the full width back |
 | `Fps` | render frame rate (scroll smoothness only) |
 | `AccentColor`, `TextColor` | hex colors |
 | `IdleMode` | `blank`, `clock`, or `release` when nothing is in range |
@@ -327,4 +345,5 @@ An RTL-SDR feeding dump1090 removes the API limits, the auth, and the lag entire
 ## Upcoming Features
 
 - More panel layout sizes of 2x2 and 2x4 and 3x4
-- Add Airline logos for the flights to the larger layouts
+- Add Airline logos for the flights to the larger layouts (done for wider panels - see
+  "Wider panels" above; taller/multi-row layouts still to do)
