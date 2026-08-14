@@ -1124,10 +1124,14 @@ class TestRenderer(unittest.TestCase):
         return sum(1 for x in range(r.width)
                    if tuple(frame[(y * r.width + x) * 3:(y * r.width + x) * 3 + 3]) == r.theme.accent)
 
-    def test_proximity_bar_length_matches_the_widest_text_row(self):
+    def test_proximity_bar_length_matches_the_widest_text_row_with_a_side_logo(self):
+        # Dynamic capping only matters with an actual side logo showing - it
+        # is the only mark that can ever reach these bottom rows (see
+        # _proximity_bar), so this needs a wide panel with real logo bytes,
+        # not just short text on any panel.
         # distance_km=0 puts fraction at exactly 1.0, so the filled length is
         # the bar's full (capped) length, not some fraction of it.
-        r = Renderer(64, 32, units="mi")
+        r = Renderer(96, 32, units="mi")
         ac = aircraft("aaa", 41.1)
         ac.callsign = "DAL123"
         ac.distance_km, ac.bearing_deg = 0.0, 90.0
@@ -1138,8 +1142,33 @@ class TestRenderer(unittest.TestCase):
         expected = min(max(FONT_LARGE.text_width(headline), FONT_SMALL.text_width(route),
                            FONT_SMALL.text_width(detail), FONT_SMALL.text_width(stats)), r.width)
         self.assertLess(expected, r.width)  # this scenario's text is short - a real cap, not a no-op
-        frame = r.render_flight(ac, info, now=0.0)
+        logo = bytes((10, 20, 30)) * (BIG_LOGO_SIZE * BIG_LOGO_SIZE)
+        frame = r.render_flight(ac, info, now=0.0, logo=logo)
         self.assertEqual(self._bar_filled_pixels(r, frame), expected)
+
+    def test_proximity_bar_is_full_width_with_a_corner_logo_even_if_text_is_short(self):
+        # The corner mark only ever occupies the top LOGO_SIZE rows, nowhere
+        # near the bar at the bottom, so there is nothing to leave room for
+        # here even though it renders and the text is short.
+        r = Renderer(64, 32, units="mi")
+        ac = aircraft("aaa", 41.1)
+        ac.callsign = "DAL123"
+        ac.distance_km, ac.bearing_deg = 0.0, 90.0
+        info = FlightInfo("DAL123", origin="SLC", destination="ATL", found=True,
+                          aircraft_type="B738")
+        logo = bytes((10, 20, 30)) * (LOGO_SIZE * LOGO_SIZE)
+        frame = r.render_flight(ac, info, now=0.0, logo=logo)
+        self.assertEqual(self._bar_filled_pixels(r, frame), r.width)
+
+    def test_proximity_bar_is_full_width_with_no_logo_at_all(self):
+        r = Renderer(64, 32, units="mi")
+        ac = aircraft("aaa", 41.1)
+        ac.callsign = "DAL123"
+        ac.distance_km, ac.bearing_deg = 0.0, 90.0
+        info = FlightInfo("DAL123", origin="SLC", destination="ATL", found=True,
+                          aircraft_type="B738")
+        frame = r.render_flight(ac, info, now=0.0, logo=None)
+        self.assertEqual(self._bar_filled_pixels(r, frame), r.width)
 
     def test_proximity_bar_caps_at_the_overlay_width_for_long_text(self):
         r = Renderer(64, 32)

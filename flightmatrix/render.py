@@ -343,6 +343,12 @@ class Renderer:
         avoidable_scroll = any(narrowed_width < font.text_width(text) <= self.text_width
                                for _, text, font in corner_rows)
         show_corner_logo = show_logo and not self._side_logo and not avoidable_scroll
+        # Only a side logo can reach the bottom rows (it is vertically
+        # centered and can be as tall as the panel); the corner mark stays
+        # in the top LOGO_SIZE rows, nowhere near the proximity bar, so
+        # there is nothing for the bar to leave room for there - see
+        # _proximity_bar.
+        show_side_logo = show_logo and self._side_logo
         self._scrolled(0, headline, FONT_LARGE, self.theme.accent, now,
                        window=self._corner_logo_clip(0, show_corner_logo))
         self._scrolled(self._row(0), route, FONT_SMALL, self.theme.text, now,
@@ -366,13 +372,11 @@ class Renderer:
         # allowed to use.
         widest_row_px = max(FONT_LARGE.text_width(headline), FONT_SMALL.text_width(route),
                             FONT_SMALL.text_width(detail), FONT_SMALL.text_width(stats))
-        self._proximity_bar(ac, widest_row_px)
+        self._proximity_bar(ac, widest_row_px, show_side_logo)
 
         if show_corner_logo:
             c.blit_rgb(self.width - LOGO_SIZE, 0, LOGO_SIZE, LOGO_SIZE, logo)
-        elif show_logo and self._side_logo:  # side logo, in its own column past text_width
-            # (show_logo and not show_corner_logo does not imply side logo -
-            # it also covers a non-fitting corner mark, which draws nothing.)
+        elif show_side_logo:  # side logo, in its own column past text_width
             # Centered between wherever the text actually ends (capped to
             # text_width - it cannot render past its own column) and the
             # end of the buffer, rather than flush against the column edge -
@@ -385,16 +389,17 @@ class Renderer:
 
         return bytes(c.buf)
 
-    def _proximity_bar(self, ac: Aircraft, widest_row_px: int) -> None:
+    def _proximity_bar(self, ac: Aircraft, widest_row_px: int, show_side_logo: bool) -> None:
         y = self.height - 2
         if y <= self._row(2) + 5:
             return  # not enough room on a short panel
 
-        # Capped to the model's full width - the bar reflects how much of
-        # the row is really in use rather than always stretching edge to
-        # edge, leaving the rest of the row clear to better show a logo
-        # there (see render_flight).
-        width = min(widest_row_px, self.width)
+        # Only a side logo can ever reach these bottom rows (see
+        # render_flight) - the bar only needs to leave it room by capping
+        # itself to how much of the widest row is really in use; otherwise
+        # (a corner mark, or no logo at all) nothing down here can collide
+        # with anything, so the bar takes the full width same as always.
+        width = min(widest_row_px, self.width) if show_side_logo else self.width
         self.canvas.hline(0, y, width, self.theme.dim)
         # Full bar directly overhead, empty at the edge of the search radius.
         fraction = max(0.0, min(1.0, 1.0 - ac.distance_km / self.radius_km))
