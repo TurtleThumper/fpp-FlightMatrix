@@ -2,8 +2,10 @@
 // FlightMatrix setup page.
 //
 // Settings live in FPP's plugin settings file (config/plugin.fpp-FlightMatrix) and
-// are read back by the Python daemon through settings.py.  Nothing here restarts
-// fppd - the daemon rereads its settings on the Restart button below.
+// are read back by the Python daemon through settings.py. Nothing here restarts
+// fppd (FPP's own daemon) - the FlightMatrix daemon rereads its settings on the
+// Restart button below, except the Use FPP's system location checkbox, which
+// restarts it automatically (see flightmatrixLocationModeChanged below).
 
 $overlayModels = Array("" => "-- none --");
 $modelJson = @file_get_contents('http://127.0.0.1/api/overlays/models');
@@ -80,6 +82,16 @@ $unitLabel = $currentUnits === "km" ? "kilometers" : "miles";
 <fieldset>
 <legend>Location</legend>
 
+<?php
+$useFppLocation = ReadSettingFromFile('UseFppLocation', 'fpp-FlightMatrix');
+// false means unset (a fresh install) - default to checked, same as
+// DEFAULTS["UseFppLocation"] in settings.py.
+$useFppLocation = ($useFppLocation === false || $useFppLocation === '1' || $useFppLocation === 1);
+?>
+<p><?php PrintSettingCheckbox("Use FPP's system location", "UseFppLocation", 0, 0, "1", "0", "fpp-FlightMatrix", "flightmatrixLocationModeChanged", "1"); ?><br />
+   Use the Latitude/Longitude already set under FPP's own System Settings. Uncheck to set coordinates manually.</p>
+
+<div id="fwManualLocation"<?php if ($useFppLocation) echo ' style="display:none;"'; ?>>
 <p>Set your location from a postal code, or enter the coordinates directly if you prefer.
    The lookup runs once, here; the display never geocodes anything while it is running.</p>
 
@@ -92,6 +104,7 @@ $unitLabel = $currentUnits === "km" ? "kilometers" : "miles";
 <p>Latitude: <?php PrintSettingTextSaved("Latitude", 0, 0, 12, 12, "fpp-FlightMatrix", "41.089"); ?>
    Longitude: <?php PrintSettingTextSaved("Longitude", 0, 0, 12, 12, "fpp-FlightMatrix", "-112.064"); ?><br />
    Decimal degrees. Negative longitude for the western hemisphere. Look Up overwrites both.</p>
+</div>
 
 <p>Units: <?php PrintSettingSelect("Units", "Units", 0, 0, "mi", $unitOptions, "fpp-FlightMatrix", "", "flightmatrixUnitsChanged"); ?>
    Search radius: <?php PrintSettingTextSaved("Radius", 0, 0, 6, 6, "fpp-FlightMatrix", "25"); ?>
@@ -190,7 +203,8 @@ $unitLabel = $currentUnits === "km" ? "kilometers" : "miles";
 <input type="button" class="buttons" value="Restart" onclick="flightmatrixControl('restart');">
 <input type="button" class="buttons" value="Test Pattern" onclick="flightmatrixControl('test');">
 </p>
-<p>Settings above take effect on Restart. Test Pattern draws a labelled frame with fake
+<p>Settings above take effect on Restart, except Use FPP's system location, which restarts
+   automatically as soon as you toggle it. Test Pattern draws a labelled frame with fake
    flight data so you can check the overlay model geometry without waiting for an aircraft.</p>
 <div id="flightmatrixControlResult"></div>
 </fieldset>
@@ -199,6 +213,45 @@ $unitLabel = $currentUnits === "km" ? "kilometers" : "miles";
 <script type="text/javascript">
 function flightmatrixUnitsChanged() {
     $('#fwUnitLabel').text($('#Units').val() === 'km' ? 'kilometers' : 'miles');
+}
+
+// Only restarts if FlightMatrix is already running: this page is also used
+// while first setting things up, before Start has ever been pressed, and a
+// settings tweak at that point should not spin up the daemon as a side
+// effect.
+function flightmatrixRestartIfRunning() {
+    $.get('api/plugin/fpp-FlightMatrix/status').done(function (status) {
+        if (status.running)
+            flightmatrixControl('restart');
+    });
+}
+
+function flightmatrixLocationModeChanged() {
+    if (!$('#UseFppLocation').is(':checked')) {
+        $('#fwManualLocation').show();
+        flightmatrixRestartIfRunning();
+        return;
+    }
+    $('#fwManualLocation').hide();
+
+    // Copy FPP's current System Settings location into our own
+    // Latitude/Longitude right away, rather than leaving those fields
+    // holding whatever was last entered manually - resolve_location() in
+    // daemon.py falls back to them if its own live lookup at startup ever
+    // fails, so a stale/wrong value there would be a silent trap. Then
+    // restart so checking this actually applies immediately instead of
+    // waiting on a manual Restart click.
+    $.when($.get('api/settings/Latitude'), $.get('api/settings/Longitude'))
+        .done(function (latResp, lonResp) {
+            var lat = latResp[0].value, lon = lonResp[0].value;
+            $('#Latitude').val(lat);
+            $('#Longitude').val(lon);
+            SetPluginSetting('fpp-FlightMatrix', 'Latitude', lat, 0, 0, null, function () {
+                SetPluginSetting('fpp-FlightMatrix', 'Longitude', lon, 0, 0, null, function () {
+                    flightmatrixRestartIfRunning();
+                });
+            });
+        });
 }
 
 function flightmatrixGeocode() {

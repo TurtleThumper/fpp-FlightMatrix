@@ -5,19 +5,31 @@ Run from the plugin root:  python3 -m unittest discover -s tests
 
 from __future__ import annotations
 
+import io
 import pathlib
 import tempfile
 import unittest
 
+import requests
+
 from flightmatrix import geocode
 from flightmatrix.aeroapi import AeroAPI, FlightInfo
+from flightmatrix.daemon import FlightMatrix, resolve_location
 from flightmatrix.geocode import GeocodeError
 from flightmatrix.font import FONT_4X5, FONT_5X7, FONT_LARGE, FONT_SMALL
+import flightmatrix.logos as logos_module
+from flightmatrix.logos import LOGO_SIZE, logo_for_operator
 from flightmatrix.opensky import (Aircraft, OpenSky, OpenSkyRateLimited, bearing_deg,
                                   bounding_box, haversine_km)
 from flightmatrix.render import Renderer, compass, format_altitude, scroll_offset
 from flightmatrix.selector import Selector, SelectorConfig
 from flightmatrix.settings import Settings
+
+try:
+    from PIL import Image
+    HAVE_PIL = True
+except ImportError:
+    HAVE_PIL = False
 
 
 def aircraft(icao: str, lat: float, alt: float = 30000, ground: bool = False) -> Aircraft:
@@ -317,6 +329,93 @@ class TestActiveHours(unittest.TestCase):
         self.assertTrue(c.is_active(4 * 60))
 
 
+class TestLifecycleSignals(unittest.TestCase):
+    """stop() and request_refresh() are SIGTERM/SIGUSR1 handlers (see
+    FlightMatrix.run()) - bound methods called with no way to construct a
+    full FlightMatrix cheaply, so these poke at the two flags directly on a
+    bypassed-__init__ instance rather than standing up the real daemon.
+
+    Written after a refactor accidentally moved stop()'s self.running =
+    False into request_refresh() instead - request_refresh ran fine and
+    logged correctly, so the daemon exited silently on the very next loop
+    check with no exception and nothing distinguishing it from a real Stop
+    request anywhere in the log. Nothing else in this file would have
+    caught that.
+    """
+
+    def _daemon(self) -> FlightMatrix:
+        d = FlightMatrix.__new__(FlightMatrix)
+        d.running = True
+        d.refresh_requested = False
+        return d
+
+    def test_stop_sets_running_false(self):
+        d = self._daemon()
+        d.stop()
+        self.assertFalse(d.running)
+
+    def test_request_refresh_sets_the_flag_without_stopping(self):
+        d = self._daemon()
+        d.request_refresh()
+        self.assertTrue(d.refresh_requested)
+        self.assertTrue(d.running)
+
+
+class TestResolveLocation(unittest.TestCase):
+    def _cfg(self, use_fpp="1", lat="41.089", lon="-112.064"):
+        path = pathlib.Path(tempfile.mkdtemp()) / "plugin.fpp-FlightMatrix"
+        path.write_text(f'UseFppLocation = "{use_fpp}"\nLatitude = "{lat}"\nLongitude = "{lon}"\n')
+        return Settings.load(path)
+
+    def test_uses_fpp_location_by_default(self):
+        class Resp:
+            def __init__(self, value):
+                self._value = value
+
+            def json(self):
+                return {"value": self._value}
+
+        class FakeSession:
+            def get(self, url, timeout=0):
+                return Resp("38.938524" if url.endswith("/Latitude") else "-104.600945")
+
+        lat, lon = resolve_location(self._cfg(), FakeSession())
+        self.assertAlmostEqual(lat, 38.938524)
+        self.assertAlmostEqual(lon, -104.600945)
+
+    def test_falls_back_when_fpp_location_request_fails(self):
+        class FailingSession:
+            def get(self, url, timeout=0):
+                raise requests.RequestException("boom")
+
+        lat, lon = resolve_location(self._cfg(), FailingSession())
+        self.assertAlmostEqual(lat, 41.089)
+        self.assertAlmostEqual(lon, -112.064)
+
+    def test_falls_back_on_a_malformed_value(self):
+        class Resp:
+            def json(self):
+                return {"value": "not-a-number"}
+
+        class FakeSession:
+            def get(self, url, timeout=0):
+                return Resp()
+
+        lat, lon = resolve_location(self._cfg(), FakeSession())
+        self.assertAlmostEqual(lat, 41.089)
+        self.assertAlmostEqual(lon, -112.064)
+
+    def test_manual_location_used_when_disabled(self):
+        class ExplodingSession:
+            def get(self, url, timeout=0):
+                raise AssertionError("should never be called when UseFppLocation is off")
+
+        lat, lon = resolve_location(self._cfg(use_fpp="0", lat="10.0", lon="20.0"),
+                                    ExplodingSession())
+        self.assertAlmostEqual(lat, 10.0)
+        self.assertAlmostEqual(lon, 20.0)
+
+
 class TestRateLimit(unittest.TestCase):
     def _sky(self, resp):
         class FakeSession:
@@ -440,6 +539,135 @@ class TestAeroAPI(unittest.TestCase):
         self.assertTrue(info.found)
 
 
+@unittest.skipUnless(HAVE_PIL, "Pillow not installed")
+class TestLogos(unittest.TestCase):
+    def setUp(self):
+        # The in-memory cache is module-level and would otherwise leak
+        # results (and fake-session expectations) between test methods.
+        logos_module._cache.clear()
+        self.cache_dir = pathlib.Path(tempfile.mkdtemp())
+
+    @staticmethod
+    def _sample_png(fill=(200, 16, 46, 255)) -> bytes:
+        # A small solid-color mark padded with transparency on all sides -
+        # stands in for a real logo's padded-square source art (see
+        # logos._to_rgb's cropping).
+        im = Image.new("RGBA", (20, 20), (0, 0, 0, 0))
+        for y in range(6):
+            for x in range(6):
+                im.putpixel((x + 2, y + 2), fill)
+        buf = io.BytesIO()
+        im.save(buf, format="PNG")
+        return buf.getvalue()
+
+    @staticmethod
+    def _resp(status_code=200, content=b""):
+        class Resp:
+            def raise_for_status(self):
+                if status_code >= 400 and status_code != 404:
+                    raise requests.HTTPError(str(status_code))
+        Resp.status_code = status_code
+        Resp.content = content
+        return Resp()
+
+    def test_downloads_crops_and_resizes(self):
+        png = self._sample_png()
+
+        class FakeSession:
+            def get(self, url, timeout=0):
+                return TestLogos._resp(200, png)
+
+        rgb = logo_for_operator("ABC", self.cache_dir, FakeSession())
+        self.assertIsNotNone(rgb)
+        self.assertEqual(len(rgb), LOGO_SIZE * LOGO_SIZE * 3)
+        # The mark survived the crop-and-resize - some pixel is not just the
+        # black background it was composited onto.
+        pixels = [tuple(rgb[i:i + 3]) for i in range(0, len(rgb), 3)]
+        self.assertTrue(any(p != (0, 0, 0) for p in pixels))
+        # Cached to disk raw, exactly as downloaded - not the processed form.
+        self.assertEqual((self.cache_dir / "ABC.png").read_bytes(), png)
+
+    def test_uses_the_disk_cache_without_a_new_request(self):
+        (self.cache_dir / "DEF.png").write_bytes(self._sample_png())
+
+        class ExplodingSession:
+            def get(self, url, timeout=0):
+                raise AssertionError("should not hit the network - already cached on disk")
+
+        rgb = logo_for_operator("DEF", self.cache_dir, ExplodingSession())
+        self.assertIsNotNone(rgb)
+        self.assertEqual(len(rgb), LOGO_SIZE * LOGO_SIZE * 3)
+
+    def test_in_memory_cache_avoids_a_second_disk_or_network_hit(self):
+        png = self._sample_png()
+
+        class CountingSession:
+            def __init__(self):
+                self.calls = 0
+
+            def get(self, url, timeout=0):
+                self.calls += 1
+                return TestLogos._resp(200, png)
+
+        session = CountingSession()
+        first = logo_for_operator("GHI", self.cache_dir, session)
+        self.assertEqual(session.calls, 1)
+
+        # Remove the disk cache too, so a second real lookup would have no
+        # choice but to hit the network again if the in-memory cache did
+        # not short-circuit it first.
+        (self.cache_dir / "GHI.png").unlink()
+        second = logo_for_operator("GHI", self.cache_dir, session)
+        self.assertEqual(session.calls, 1)
+        self.assertEqual(first, second)
+
+    def test_caches_a_confirmed_404_and_does_not_retry(self):
+        class CountingSession:
+            def __init__(self):
+                self.calls = 0
+
+            def get(self, url, timeout=0):
+                self.calls += 1
+                return TestLogos._resp(404)
+
+        session = CountingSession()
+        self.assertIsNone(logo_for_operator("ZZZ", self.cache_dir, session))
+        self.assertTrue((self.cache_dir / "ZZZ.missing").exists())
+        self.assertIsNone(logo_for_operator("ZZZ", self.cache_dir, session))
+        self.assertEqual(session.calls, 1)  # second call served from memory
+
+    def test_missing_marker_on_disk_is_honoured_with_a_cold_memory_cache(self):
+        (self.cache_dir / "JKL.missing").touch()
+
+        class ExplodingSession:
+            def get(self, url, timeout=0):
+                raise AssertionError("should not hit the network - already confirmed missing")
+
+        self.assertIsNone(logo_for_operator("JKL", self.cache_dir, ExplodingSession()))
+
+    def test_transient_failure_is_not_cached_and_can_be_retried(self):
+        png = self._sample_png()
+
+        class FlakySession:
+            def __init__(self):
+                self.calls = 0
+
+            def get(self, url, timeout=0):
+                self.calls += 1
+                if self.calls == 1:
+                    raise requests.RequestException("boom")
+                return TestLogos._resp(200, png)
+
+        session = FlakySession()
+        self.assertIsNone(logo_for_operator("MNO", self.cache_dir, session))
+        self.assertEqual(session.calls, 1)
+        # Not cached negatively - a later sighting of the same operator
+        # retries instead of being stuck blank because of one bad poll.
+        rgb = logo_for_operator("MNO", self.cache_dir, session)
+        self.assertIsNotNone(rgb)
+        self.assertEqual(session.calls, 2)
+
+
 class TestFonts(unittest.TestCase):
     def test_glyph_rows_are_rectangular(self):
         for name, table, height in (("4x5", FONT_4X5, 5), ("5x7", FONT_5X7, 7)):
@@ -511,6 +739,50 @@ class TestRenderer(unittest.TestCase):
             ac = aircraft("aaa", 41.1)
             ac.distance_km, ac.bearing_deg = 5.0, 200.0
             self.assertEqual(len(r.render_flight(ac, FlightInfo("CSaaa"), now=2.0)), w * h * 3)
+
+    def test_logo_composites_into_the_top_right_box(self):
+        r = Renderer(64, 32)
+        ac = aircraft("aaa", 41.1)
+        ac.distance_km, ac.bearing_deg = 5.0, 200.0
+        color = (200, 16, 46)
+        logo = bytes(color) * (LOGO_SIZE * LOGO_SIZE)
+        frame = r.render_flight(ac, FlightInfo("CSaaa"), now=0.0, logo=logo)
+        pixels = {(x, y) for y in range(LOGO_SIZE) for x in range(64 - LOGO_SIZE, 64)
+                 if tuple(frame[(y * 64 + x) * 3:(y * 64 + x) * 3 + 3]) == color}
+        self.assertTrue(pixels)
+
+    def test_logo_never_appears_outside_its_box(self):
+        r = Renderer(64, 32)
+        ac = aircraft("aaa", 41.1)
+        ac.distance_km, ac.bearing_deg = 5.0, 200.0
+        color = (200, 16, 46)
+        logo = bytes(color) * (LOGO_SIZE * LOGO_SIZE)
+        frame = r.render_flight(ac, FlightInfo("CSaaa"), now=0.0, logo=logo)
+        for y in range(32):
+            for x in range(64):
+                i = (y * 64 + x) * 3
+                if tuple(frame[i:i + 3]) == color:
+                    self.assertGreaterEqual(x, 64 - LOGO_SIZE)
+                    self.assertLess(y, LOGO_SIZE)
+
+    def test_no_logo_given_does_not_crash(self):
+        r = Renderer(64, 32)
+        ac = aircraft("aaa", 41.1)
+        ac.distance_km, ac.bearing_deg = 5.0, 200.0
+        frame = r.render_flight(ac, FlightInfo("CSaaa"), now=0.0, logo=None)
+        self.assertEqual(len(frame), 64 * 32 * 3)
+
+    def test_logo_skipped_on_a_panel_smaller_than_logo_size(self):
+        # An 8x8 buffer is smaller than LOGO_SIZE in both axes, so there is
+        # no room for it regardless of the exact current value.
+        r = Renderer(8, 8)
+        ac = aircraft("aaa", 41.1)
+        ac.distance_km, ac.bearing_deg = 5.0, 200.0
+        color = (200, 16, 46)
+        logo = bytes(color) * (LOGO_SIZE * LOGO_SIZE)
+        frame = r.render_flight(ac, FlightInfo("CSaaa"), now=0.0, logo=logo)
+        pixels = {tuple(frame[i:i + 3]) for i in range(0, len(frame), 3)}
+        self.assertNotIn(color, pixels)
 
     def test_headline_uses_icao_callsign_prefix(self):
         # SKW3291 -> "SKW 3291", matching flight trackers and the ADS-B callsign,

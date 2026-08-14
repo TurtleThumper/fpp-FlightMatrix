@@ -19,17 +19,24 @@ import requests
 
 from .aeroapi import AeroAPI, FlightInfo
 from .auth import OpenSkyAuth
+from .logos import logo_for_operator
 from .opensky import OpenSky, OpenSkyRateLimited
 from .output import OverlayError, OverlayOutput
-from .render import Renderer, Theme
+from .render import AIRLINE_CALLSIGN, Renderer, Theme
 from .selector import Selector, SelectorConfig
-from .settings import KM_PER_MILE, Settings, cache_dir, log_dir, pid_file, state_file
+from .settings import KM_PER_MILE, Settings, cache_dir, log_dir, pid_file, preview_file, state_file
 
 log = logging.getLogger("flightmatrix")
 
 # Longest we sleep in one go after a 429. If OpenSky asks for hours, we still
 # re-check this often in case the budget frees up sooner.
 RATE_LIMIT_RECHECK_CAP = 1800  # 30 minutes
+
+# Throttle for the status-page preview PNG, independent of the render/output
+# rate (Fps, up to 20/s by default). A live preview does not need to update
+# faster than a human can look at it, and PNG-encoding every rendered frame
+# would be pure overhead on top of the actual panel push.
+PREVIEW_INTERVAL_SEC = 1.0
 
 
 def setup_logging() -> None:
@@ -42,6 +49,30 @@ def setup_logging() -> None:
     # purpose, per the plugin guidelines.
 
 
+def resolve_location(cfg: Settings, session: requests.Session) -> tuple[float, float]:
+    """The (latitude, longitude) the daemon should actually use.
+
+    UseFppLocation defaults on (see settings.DEFAULTS): FPP already has the
+    show's location in its own System Settings, so reading that instead of
+    the plugin's manual Latitude/Longitude means one less thing to enter for
+    the common case of a display living wherever the rest of the show does.
+    Falls back to the manual values - same as UseFppLocation being off - if
+    FPP's own location can't be read at all, so a transient local API hiccup
+    at startup costs a wrong-ish location rather than a daemon that never
+    comes up.
+    """
+    if cfg.bool("UseFppLocation", True):
+        try:
+            api_base = "http://127.0.0.1/api"
+            lat_resp = session.get(f"{api_base}/settings/Latitude", timeout=5)
+            lon_resp = session.get(f"{api_base}/settings/Longitude", timeout=5)
+            return float(lat_resp.json()["value"]), float(lon_resp.json()["value"])
+        except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
+            log.warning("Could not read FPP's system location, falling back to the "
+                       "manually entered Latitude/Longitude", exc_info=exc)
+    return cfg.float("Latitude"), cfg.float("Longitude")
+
+
 class FlightMatrix:
     def __init__(self, cfg: Settings):
         self.cfg = cfg
@@ -52,11 +83,11 @@ class FlightMatrix:
                                 session=self.session)
         # One canonical radius in km, whatever unit the user typed it in.
         self.radius_km = cfg.radius_km()
-        self.sky = OpenSky(self.auth, cfg.float("Latitude"), cfg.float("Longitude"),
-                           self.radius_km, session=self.session)
+        latitude, longitude = resolve_location(cfg, self.session)
+        self.sky = OpenSky(self.auth, latitude, longitude, self.radius_km, session=self.session)
         self.selector = Selector(SelectorConfig(
-            latitude=cfg.float("Latitude"),
-            longitude=cfg.float("Longitude"),
+            latitude=latitude,
+            longitude=longitude,
             radius_km=self.radius_km,
             alt_floor_ft=cfg.float("AltFloorFt"),
             alt_ceiling_ft=cfg.float("AltCeilingFt")))
@@ -79,18 +110,33 @@ class FlightMatrix:
         self.idle_mode = cfg.str("IdleMode", "blank").lower()
 
         self.info = FlightInfo(callsign="")
+        # The current flight's airline mark, resolved once per newly-tracked
+        # callsign (see poll()) rather than the render hot path - a flat RGB
+        # buffer ready for Renderer.render_flight to blit, or None for a GA
+        # tail number, an operator with no logo available, or nothing
+        # currently tracked.
+        self.current_logo: bytes | None = None
         self.last_poll: float = 0.0
         self.last_error: str = ""
         self.overlay_enabled = False
         # When rate-limited, back off until this monotonic time before polling
         # again (capped per-recheck below), and remember it for the display.
         self.rate_limited_until: float = 0.0
+        self.last_preview_write: float = 0.0
+        # Set by the SIGUSR1 handler below (see the "Refresh" button on the
+        # status page) - checked once per main-loop iteration since a signal
+        # handler has no business doing the actual work itself.
+        self.refresh_requested: bool = False
 
     # -- lifecycle ---------------------------------------------------------
 
     def stop(self, *_) -> None:
         log.info("Stop requested")
         self.running = False
+
+    def request_refresh(self, *_) -> None:
+        log.info("Refresh requested")
+        self.refresh_requested = True
 
     def write_state(self, ac=None) -> None:
         state = {
@@ -125,6 +171,23 @@ class FlightMatrix:
         except OSError as exc:
             log.warning("Could not write the state file: %s", exc)
 
+    def _write_preview(self) -> None:
+        """Snapshot the in-memory frame buffer to disk for the status page.
+
+        The frame the status page's live preview shows is exactly what was
+        just rendered - self.renderer.canvas, the same in-memory Canvas
+        draw() just built and is about to push to the real overlay model -
+        not a separate render pass and not read back from the model itself.
+        """
+        try:
+            png = self.renderer.canvas.to_png()
+            path = preview_file()
+            tmp = path.with_suffix(".png.tmp")
+            tmp.write_bytes(png)
+            tmp.replace(path)
+        except OSError as exc:
+            log.warning("Could not write the preview file: %s", exc)
+
     # -- work --------------------------------------------------------------
 
     def poll(self) -> None:
@@ -152,14 +215,27 @@ class FlightMatrix:
         current = self.selector.update(aircraft)
         if current is None:
             self.info = FlightInfo(callsign="")
+            self.current_logo = None
         elif current.callsign and current.callsign != self.info.callsign:
             self.info = self.aero.lookup(current.callsign)
+            # Same operator code the headline is derived from (see
+            # render.Renderer._headline) - a GA tail number does not match
+            # and never even attempts a lookup, real or cached-negative.
+            m = AIRLINE_CALLSIGN.match(current.callsign.strip())
+            if m:
+                self.current_logo = logo_for_operator(m.group(1), cache_dir() / "airline_logos",
+                                                       self.session)
+                log.info("Logo for %s: %s", m.group(1),
+                        "found" if self.current_logo else "none available")
+            else:
+                self.current_logo = None
 
         self.write_state(current)
 
     def run(self) -> int:
         signal.signal(signal.SIGTERM, self.stop)
         signal.signal(signal.SIGINT, self.stop)
+        signal.signal(signal.SIGUSR1, self.request_refresh)
 
         # The daemon writes its own pid file. Capturing it from the launching
         # shell is fragile (background-job vs child pid), so make the process
@@ -193,10 +269,25 @@ class FlightMatrix:
             while self.running:
                 now = time.time()
                 active = self._within_active_hours(now)
-                if active and now >= next_poll:
+                # Consumed either way, even off-hours - a queued refresh
+                # firing whenever active hours eventually resume would be a
+                # surprise, and "no API calls off-hours" is a documented
+                # guarantee this should not quietly break.
+                refresh_now = self.refresh_requested
+                self.refresh_requested = False
+                if active and (refresh_now or now >= next_poll):
+                    if refresh_now:
+                        # Drop the sticky pick so this poll's selector.update()
+                        # treats it like a fresh sighting and picks whatever is
+                        # nearest right now (see selector.py's SWITCH_MARGIN_KM)
+                        # instead of just re-confirming the same aircraft.
+                        self.selector.current = None
                     self.poll()
                     # After a 429, wait out the backoff window before polling
-                    # again; otherwise the normal interval.
+                    # again; otherwise the normal interval - a manual refresh
+                    # resets the schedule the same way a normal poll does, so
+                    # the next automatic one is a full interval out from now
+                    # rather than arriving early.
                     if self.rate_limited_until > now:
                         next_poll = self.rate_limited_until
                     else:
@@ -243,7 +334,11 @@ class FlightMatrix:
                 label = None
             frame = self.renderer.render_idle(self.idle_mode, now, label=label)
         else:
-            frame = self.renderer.render_flight(current, self.info, now)
+            frame = self.renderer.render_flight(current, self.info, now, logo=self.current_logo)
+
+        if now - self.last_preview_write >= PREVIEW_INTERVAL_SEC:
+            self._write_preview()
+            self.last_preview_write = now
 
         try:
             self.output.push(frame)
@@ -263,6 +358,10 @@ class FlightMatrix:
         self.write_state()
         try:
             pid_file().unlink(missing_ok=True)
+        except OSError:
+            pass
+        try:
+            preview_file().unlink(missing_ok=True)
         except OSError:
             pass
 

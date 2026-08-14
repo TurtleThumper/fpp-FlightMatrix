@@ -4,7 +4,7 @@
 # goes through here so the PHP API, the FPP commands and the lifecycle hooks all
 # behave the same way.
 #
-# Usage: flightmatrixctl.sh {start|stop|restart|status|test}
+# Usage: flightmatrixctl.sh {start|stop|restart|refresh|status|test}
 
 . ${FPPDIR:-/opt/fpp}/scripts/common
 
@@ -81,10 +81,25 @@ do_stop() {
     echo "FlightMatrix stopped"
 }
 
+do_refresh() {
+    if ! is_running; then
+        echo "FlightMatrix not running"
+        return 1
+    fi
+    local pid
+    pid="$(cat "$PIDFILE")"
+    # The daemon traps SIGUSR1 to force an immediate poll and drop whatever
+    # it is currently showing, rather than waiting on the normal poll
+    # interval and the selector's sticky hold (see selector.py).
+    $SUDO kill -USR1 "$pid" 2>/dev/null
+    echo "Refresh requested"
+}
+
 case "$1" in
     start)   do_start ;;
     stop)    do_stop ;;
     restart) do_stop; do_start ;;
+    refresh) do_refresh ;;
     status)
         if is_running; then
             echo "running (pid $(cat "$PIDFILE"))"
@@ -103,7 +118,7 @@ case "$1" in
         "$PYTHON" -m flightmatrix.geocode "$2" "${3:-us}"
         ;;
     *)
-        echo "Usage: $0 {start|stop|restart|status|test|geocode <postal-code> [country]}"
+        echo "Usage: $0 {start|stop|restart|refresh|status|test|geocode <postal-code> [country]}"
         exit 1
         ;;
 esac

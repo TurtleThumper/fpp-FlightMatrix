@@ -20,6 +20,11 @@ DEFAULTS = {
     "Country": "us",
     "Latitude": "41.089",
     "Longitude": "-112.064",
+    # When on (the default), Latitude/Longitude/ZipCode above are ignored in
+    # favor of FPP's own System Settings location - but stay saved as-is
+    # regardless, so unchecking this later goes right back to them with
+    # nothing to re-enter.
+    "UseFppLocation": "1",
     # Distances are entered and displayed in Units; km is the internal canonical
     # unit because that is what the geometry and OpenSky both work in.
     "Units": "mi",
@@ -80,6 +85,10 @@ def state_file() -> Path:
 
 def pid_file() -> Path:
     return plugin_data_dir() / "fpp-FlightMatrix.pid"
+
+
+def preview_file() -> Path:
+    return plugin_data_dir() / "fpp-FlightMatrix-preview.png"
 
 
 def settings_file() -> Path:

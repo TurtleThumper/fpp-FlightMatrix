@@ -70,6 +70,12 @@ The headline is derived from the ADS-B callsign, not AeroAPI: an airline callsig
 FlightAware and FR24 show. AeroAPI's `operator_iata` would give `OO 3291` instead. GA tail
 numbers (`N355TH`) do not match the airline pattern and are shown whole.
 
+On a panel at least 14x14, a small mark for the airline claims the top-right 14x14 pixels -
+any row that shares y-space with it (the headline, and now the route row too at this size)
+has its scroll window narrowed to keep long text from scrolling underneath it; rows further
+down are unaffected. See "About the
+airline logos" below.
+
 ### About the fonts
 
 Hand-drawn bitmaps in `flightmatrix/font.py`, not TrueType. At this size TrueType gives grey
@@ -81,6 +87,40 @@ M and W get a fifth column because four pixels cannot hold both an inner peak an
 strokes, and punctuation is narrowed to buy the space back. The compass bearing is drawn as
 a 5x5 arrow rather than N/NE/SW letters, which is where a misread letter would have mattered
 most.
+
+### About the airline logos
+
+This project doesn't ship any airline's logo art itself - it's public, and airline logos are
+trademarked. Instead, the first time a given ICAO operator code is seen (the same code the
+headline already splits a callsign into, e.g. `DAL` from `DAL1234`), your own device
+downloads that logo from the
+[sexym0nk3y/airline-logos](https://github.com/sexym0nk3y/airline-logos) GitHub project and
+caches the raw file under this plugin's data directory
+(`plugindata/fpp-FlightMatrix-cache/airline_logos/`), so it isn't re-downloaded on every
+restart. That source repo carries no explicit license, so there's no clear grant to
+redistribute these - this is meant for personal, non-commercial use on your own panel, not a
+claim that this is clear for commercial redistribution.
+
+Decoding needs Pillow (see Install below) - a genuinely optional dependency, unlike
+`requests`. `flightmatrix/render.py` and the rest of the render hot path stay Pillow-free on
+purpose (it is only ever imported inside `flightmatrix/logos.py`, and only when actually
+processing a download): the cached result there is a flat, pre-cropped, pre-sized RGB byte
+buffer a frame just blits, no imaging library involved at render time. Without Pillow
+installed, offline, or for an operator with no logo in that repo, the flight simply shows no
+mark instead of a broken image - not a fatal error. An operator code confirmed to have no
+logo (a 404) is remembered so it isn't retried every time that airline is seen again; a
+merely transient failure (a network hiccup) is not, so it is retried on a later sighting
+instead of being stuck blank because of one bad poll. GA tail numbers, which don't match the
+airline callsign pattern at all, never reserve a logo box or attempt a lookup in the first
+place.
+
+The downloaded art is a padded square with a lot of transparency around the actual mark, so
+it is cropped to its alpha channel's real bounding box before being downsized - filling as
+much of the tiny 14x14 box as the mark's own aspect ratio allows, composited onto black so a
+transparent source pixel matches the panel's own background rather than showing as a box.
+The downsize itself uses Pillow's LANCZOS resampling (real antialiasing, not a blocky nearest
+scale) since it happens once per operator code, not on the render hot path, so the extra
+quality is free.
 
 ## Install
 
@@ -95,7 +135,10 @@ git clone https://github.com/TurtleThumper/fpp-FlightMatrix.git
 Then restart `fppd` once, so it picks up `commands/descriptions.json` and the
 FlightMatrix Start / FlightMatrix Stop commands become available to playlists.
 
-Only dependency is `python3-requests`. The renderer is stdlib-only on purpose.
+Only hard dependency is `python3-requests`. The renderer is stdlib-only on purpose.
+Optionally, `apt-get install -y python3-pil` (or `pip install Pillow`) enables real
+downloaded airline logos (see "About the airline logos" above) - skip it and every flight
+just shows no mark in the top-right corner instead.
 
 ### FPP Plugin
 
@@ -115,9 +158,12 @@ fields auto-save when they lose focus.
    ```
    Whole panel red, then one green pixel in the corner you expect. If it lands elsewhere the
    model's orientation or start corner is wrong. (Model names with spaces must be URL-encoded.)
-2. **Location.** Enter a postal code and press **Look Up** (uses zippopotam.us, free, no key),
-   or type latitude/longitude directly. Look Up writes the coordinates into the settings; the
-   daemon never geocodes at runtime.
+2. **Location.** Defaults to **Use FPP's system location** - the Latitude/Longitude already
+   set under FPP's own System Settings, since that is usually already where the display lives.
+   Uncheck it to enter a postal code and press **Look Up** (uses zippopotam.us, free, no key),
+   or type latitude/longitude directly instead. Look Up writes the coordinates into the
+   settings; the daemon never geocodes at runtime. The manual fields stay saved either way, so
+   toggling the checkbox back and forth never loses what was entered there.
 3. **Units and radius.** Miles or kilometers, and how far out to look. Changing the unit does
    not convert the number, so re-enter it.
 4. **Altitude floor.** This is the dial that decides what you see. Low (500 ft) shows
@@ -133,6 +179,19 @@ fields auto-save when they lose focus.
    bearing. GA aircraft have no filed route even with AeroAPI on.
 7. Press **Restart**. Tick **Start automatically when FPP starts** if you want it to survive
    a reboot.
+
+**Content Setup > FlightMatrix - Status** shows a live preview of exactly what the daemon is
+about to push to the panel - the same in-memory frame, not a separate render or a read-back
+from the overlay model itself - so you can confirm it's drawing what you expect without
+needing to be standing in front of the actual hardware. Its **Refresh** button forces an
+immediate OpenSky poll and drops whatever aircraft is currently showing, so a different one
+(whatever is nearest right now) takes over immediately rather than waiting on the poll
+interval and the selector's own sticky hold (`flightmatrix/selector.py`: a challenger has to
+be meaningfully closer to displace the current pick, and the current pick survives briefly
+going unreported, so the display does not flap between two similar-distance aircraft) -
+handy for checking the display without waiting around for it to naturally move on. It sends
+the running daemon `SIGUSR1`; unlike **Restart**, the daemon process itself is never torn
+down.
 
 ## Verify
 
@@ -150,7 +209,7 @@ python3 -m flightmatrix.geocode 84075 us
 python3 -m flightmatrix.render --dump /tmp/frame.png
 python3 -m flightmatrix.render --dump /tmp/scrolled.png --seconds 3
 
-# offline test suite, 56 tests, no network and no FPP
+# offline test suite, no network and no FPP
 python3 -m unittest discover -s tests -t .
 ```
 
@@ -185,8 +244,9 @@ Stored in `/home/fpp/media/config/plugin.fpp-FlightMatrix`:
 | Key | Meaning |
 |---|---|
 | `OverlayModel` | Pixel Overlay Model name (default `LED Panels`) |
+| `UseFppLocation` | `1` (default) uses FPP's own System Settings location instead of the two below |
 | `ZipCode`, `Country`, `PlaceLabel` | last postal-code lookup (Country is a zippopotam.us code) |
-| `Latitude`, `Longitude` | home position, decimal degrees |
+| `Latitude`, `Longitude` | manual home position, decimal degrees - only used when `UseFppLocation` is off |
 | `Units` | `mi` or `km` |
 | `Radius` | search radius, in `Units` (legacy `RadiusKm` still honoured) |
 | `AltFloorFt`, `AltCeilingFt` | altitude band to show |

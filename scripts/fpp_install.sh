@@ -18,6 +18,7 @@ fi
 
 mkdir -p "${MEDIADIR}/plugindata"
 mkdir -p "${MEDIADIR}/plugindata/fpp-FlightMatrix-cache"
+mkdir -p "${MEDIADIR}/plugindata/fpp-FlightMatrix-cache/airline_logos"
 
 chmod +x "${PLUGIN_DIR}/scripts/"*.sh
 chmod +x "${PLUGIN_DIR}/commands/"*.sh
@@ -29,3 +30,7 @@ setSetting restartFlag 1
 
 echo "fpp-FlightMatrix installed. Create a Pixel Overlay Model for your panel, then"
 echo "configure the plugin under Content Setup > FlightMatrix - Setup."
+if ! python3 -c "import PIL" >/dev/null 2>&1; then
+    echo "Optional: apt-get install -y python3-pil (or pip install Pillow) enables"
+    echo "real downloaded airline logos - skip it and every flight just shows no mark."
+fi

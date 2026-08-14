@@ -5,6 +5,15 @@
 <div id="flightmatrixStatus" class="settings">
 <fieldset>
 <legend>FlightMatrix Status</legend>
+<input type="button" class="buttons" value="Refresh" onclick="flightmatrixRefreshNow();">
+<span id="fwRefreshResult"></span>
+<br /><br />
+<div>Live preview (in-memory frame buffer)</div>
+<img id="fwPreview" alt="FlightMatrix live preview"
+     style="image-rendering: pixelated; max-width: 256px; width: 100%; height: auto;
+            background: #000; border: 1px solid #444; display: none;">
+<div id="fwPreviewUnavailable" style="display: none;">No preview available - daemon not running yet.</div>
+<br /><br />
 <table class="table table-sm" id="flightmatrixStatusTable">
 <tbody>
 <tr><td>Daemon</td><td id="fwDaemon">checking...</td></tr>
@@ -22,6 +31,49 @@
 </div>
 
 <script type="text/javascript">
+// Preloads into a throwaway Image() first rather than pointing #fwPreview
+// straight at the URL, so a 404 (daemon not running yet, or between one
+// frame's preview being deleted on shutdown and the next daemon publishing
+// its own) shows the "unavailable" message instead of a broken-image icon -
+// and the visible <img> only ever gets swapped to something that already
+// loaded successfully. The cache-busting query param matters here: the URL
+// is otherwise identical every poll, and browsers will happily serve a
+// stale cached copy of a "live" preview forever without one.
+function flightmatrixRefreshPreview() {
+    var probe = new Image();
+    probe.onload = function () {
+        $('#fwPreview').attr('src', probe.src).show();
+        $('#fwPreviewUnavailable').hide();
+    };
+    probe.onerror = function () {
+        $('#fwPreview').hide();
+        $('#fwPreviewUnavailable').show();
+    };
+    probe.src = 'api/plugin/fpp-FlightMatrix/preview?t=' + Date.now();
+}
+
+// Forces an immediate poll and drops whatever is currently shown, rather
+// than waiting on the normal poll interval and the selector's sticky hold
+// (see daemon.py's request_refresh() and selector.py's SWITCH_MARGIN_KM).
+// The daemon needs a moment to actually poll OpenSky and redraw before the
+// table/preview below would show anything new - short enough to still feel
+// immediate, but the two periodic timers below will catch the real result
+// shortly after regardless if this fires a little early.
+function flightmatrixRefreshNow() {
+    $('#fwRefreshResult').text('Requesting...');
+    $.get('api/plugin/fpp-FlightMatrix/refresh')
+        .done(function (data) {
+            $('#fwRefreshResult').text(data.message || 'Refreshed.');
+            setTimeout(function () {
+                flightmatrixRefreshStatus();
+                flightmatrixRefreshPreview();
+            }, 800);
+        })
+        .fail(function (xhr) {
+            $('#fwRefreshResult').text('Refresh failed: ' + xhr.status + ' ' + xhr.statusText);
+        });
+}
+
 function flightmatrixRefreshStatus() {
     $.get('api/plugin/fpp-FlightMatrix/status')
         .done(function (d) {
@@ -42,5 +94,9 @@ function flightmatrixRefreshStatus() {
 $(document).ready(function () {
     flightmatrixRefreshStatus();
     setInterval(flightmatrixRefreshStatus, 5000);
+    // Faster than the status table above - a "live" preview reads as broken
+    // if it only updates every 5s.
+    flightmatrixRefreshPreview();
+    setInterval(flightmatrixRefreshPreview, 1000);
 });
 </script>

@@ -17,6 +17,7 @@ from dataclasses import dataclass
 
 from .aeroapi import FlightInfo
 from .font import ARROWS, FONT_LARGE, FONT_SMALL, BitmapFont
+from .logos import LOGO_SIZE
 from .settings import KM_PER_MILE
 from .opensky import Aircraft
 
@@ -69,6 +70,23 @@ class Canvas:
             for dx, cell in enumerate(row):
                 if cell == "#":
                     self.set_pixel(x + dx, y + dy, color)
+
+    def blit_rgb(self, x: int, y: int, w: int, h: int, rgb: bytes) -> None:
+        """Copy a flat w*h*3 RGB buffer onto the canvas at (x, y), clipped to
+        the canvas bounds - for the airline logo mark (see logos.py), which
+        arrives pre-cropped and pre-sized, so this is a plain pixel copy
+        rather than anything that needs scaling."""
+        for row in range(h):
+            py = y + row
+            if not (0 <= py < self.height):
+                continue
+            src_row = row * w * 3
+            for col in range(w):
+                px = x + col
+                if not (0 <= px < self.width):
+                    continue
+                i = src_row + col * 3
+                self.set_pixel(px, py, (rgb[i], rgb[i + 1], rgb[i + 2]))
 
     def text(self, x: int, y: int, text: str, font: BitmapFont,
              color: tuple[int, int, int], clip_x: int = 0, clip_w: int | None = None,
@@ -180,6 +198,15 @@ class Renderer:
         # Detail rows are 6px apart starting under the 7px headline.
         return 9 + index * 6
 
+    def _logo_clip(self, y: int, show_logo: bool) -> int:
+        """Full width, unless the logo box (top-right, rows 0..LOGO_SIZE)
+        shares this row's y position - then narrow enough to keep scrolling
+        text from passing underneath the mark. At the original LOGO_SIZE
+        only the headline row (y=0) qualified; a big enough mark reaches
+        into the route row too, so this checks by position rather than
+        hard-coding which row(s) that happens to be true for right now."""
+        return self.width - LOGO_SIZE if show_logo and y < LOGO_SIZE else self.width
+
     def _scrolled(self, y: int, text: str, font: BitmapFont,
                   color: tuple[int, int, int], now: float, window: int | None = None) -> None:
         window = self.width if window is None else window
@@ -230,14 +257,24 @@ class Renderer:
     def _stats(self, ac: Aircraft) -> str:
         return f"{self._distance(ac.distance_km)} {ac.velocity_kt:.0f}KT"
 
-    def render_flight(self, ac: Aircraft, info: FlightInfo, now: float | None = None) -> bytes:
+    def render_flight(self, ac: Aircraft, info: FlightInfo, now: float | None = None,
+                      logo: bytes | None = None) -> bytes:
+        """logo, if given, is a pre-cropped, pre-sized LOGO_SIZE x LOGO_SIZE
+        flat RGB buffer (see logos.logo_for_operator) composited into the
+        top-right corner - skipped if the real panel is not at least
+        LOGO_SIZE in both dimensions, same as an unmapped operator or one
+        whose art has not finished downloading yet."""
         now = now if now is not None else time.time()
         c = self.canvas
         c.clear()
 
-        self._scrolled(0, self._headline(ac, info), FONT_LARGE, self.theme.accent, now)
-        self._scrolled(self._row(0), self._route(ac, info), FONT_SMALL, self.theme.text, now)
-        self._scrolled(self._row(1), self._detail(ac, info), FONT_SMALL, self.theme.text, now)
+        show_logo = logo is not None and self.width >= LOGO_SIZE and self.height >= LOGO_SIZE
+        self._scrolled(0, self._headline(ac, info), FONT_LARGE, self.theme.accent, now,
+                       window=self._logo_clip(0, show_logo))
+        self._scrolled(self._row(0), self._route(ac, info), FONT_SMALL, self.theme.text, now,
+                       window=self._logo_clip(self._row(0), show_logo))
+        self._scrolled(self._row(1), self._detail(ac, info), FONT_SMALL, self.theme.text, now,
+                       window=self._logo_clip(self._row(1), show_logo))
 
         # The stats row keeps the right-hand 6px clear for the bearing arrow, so
         # it gets a narrower scroll window than the rows above it.
@@ -247,6 +284,10 @@ class Renderer:
         c.blit(self.width - 5, self._row(2), ARROWS[compass(ac.bearing_deg)], self.theme.accent)
 
         self._proximity_bar(ac)
+
+        if show_logo:
+            c.blit_rgb(self.width - LOGO_SIZE, 0, LOGO_SIZE, LOGO_SIZE, logo)
+
         return bytes(c.buf)
 
     def _proximity_bar(self, ac: Aircraft) -> None:
