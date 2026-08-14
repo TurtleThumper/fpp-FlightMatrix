@@ -34,6 +34,11 @@ DEFAULTS = {
     "RadiusKm": "",
     "AltFloorFt": "500",
     "AltCeilingFt": "45000",
+    # When on, an in-range airline flight always wins the display over a
+    # personal/GA aircraft even if the GA one is closer - see
+    # selector.SelectorConfig.prefer_airlines. Off by default so an existing
+    # install's behavior does not change under it.
+    "PreferAirlines": "0",
     # FPP auto-creates one overlay model per channel output; for a panel output
     # it is named "LED Panels". That is the sane default on a PocketScroller.
     "OverlayModel": "LED Panels",

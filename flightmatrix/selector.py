@@ -14,6 +14,7 @@ import time
 from dataclasses import dataclass
 
 from .opensky import Aircraft, bearing_deg, haversine_km
+from .render import AIRLINE_CALLSIGN
 
 # A challenger has to be this much closer before it takes the display over.
 SWITCH_MARGIN_KM = 5.0
@@ -23,6 +24,13 @@ GRACE_SEC = 30.0
 log = logging.getLogger(__name__)
 
 
+def _is_airline(ac: Aircraft) -> bool:
+    # Same rule the headline already splits a callsign with (see
+    # render.Renderer._headline) - an ICAO operator code (3 letters) plus a
+    # flight number. GA tail numbers (N355TH) do not match.
+    return bool(AIRLINE_CALLSIGN.match((ac.callsign or "").strip()))
+
+
 @dataclass
 class SelectorConfig:
     latitude: float
@@ -30,6 +38,12 @@ class SelectorConfig:
     radius_km: float
     alt_floor_ft: float
     alt_ceiling_ft: float
+    # When on, an in-range airline flight always wins the display over
+    # personal/GA traffic, even if the GA aircraft is closer - and a
+    # tracked airline flight is not given up for a closer GA aircraft
+    # either. Distance still decides between two aircraft in the same
+    # category (see update()).
+    prefer_airlines: bool = False
 
 
 class Selector:
@@ -73,11 +87,37 @@ class Selector:
         if not candidates:
             return self.current
 
-        nearest = candidates[0]
+        # The pool a "nearest" gets picked from: airline traffic first when
+        # preferring it and any is in range, otherwise every eligible
+        # aircraft - so a lone GA aircraft still gets shown when nothing
+        # commercial is around, rather than leaving the panel idle.
+        prefer = self.config.prefer_airlines
+        airline_candidates = [a for a in candidates if _is_airline(a)] if prefer else []
+        pool = airline_candidates or candidates
+        nearest = pool[0]
+
         if self.current is None:
             self.current = nearest
             self._last_seen = now
             log.info("Now tracking %s at %.1f km", self._label(nearest), nearest.distance_km)
+            return self.current
+
+        current_is_airline = _is_airline(self.current)
+
+        if prefer and airline_candidates and not current_is_airline:
+            # An airline flight is in range and the current pick is personal
+            # (GA) traffic - commercial preference means it takes over
+            # immediately, regardless of the usual distance margin.
+            log.info("Switching from %s (personal) to %s (commercial) - preferring airline traffic",
+                     self._label(self.current), self._label(nearest))
+            self.current = nearest
+            self._last_seen = now
+        elif prefer and current_is_airline and not airline_candidates:
+            # Preferring commercial traffic means a closer GA aircraft does
+            # not bump an already-tracked airline flight - it keeps the
+            # display until it actually leaves (the grace-period drop
+            # above), not until something merely closer shows up.
+            pass
         elif (nearest.icao24 != self.current.icao24
                 and nearest.distance_km < self.current.distance_km - SWITCH_MARGIN_KM):
             log.info("Switching from %s (%.1f km) to %s (%.1f km)",

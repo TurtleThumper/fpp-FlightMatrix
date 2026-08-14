@@ -170,14 +170,18 @@ fields auto-save when they lose focus.
    everything including nearby general-aviation traffic, which usually has no filed route so
    the route line falls back to the origin airport or country. Raising it (~10000 ft) makes
    the wall favor airliners, which carry the airline, route and aircraft type. Tune to taste.
-5. **OpenSky.** Since 2026-03-18 basic auth is gone; it is OAuth2 client credentials now.
+5. **Prefer commercial airlines over personal aircraft.** A gentler alternative (or companion)
+   to raising the altitude floor: instead of excluding GA traffic outright, an in-range airline
+   flight always takes over the display from GA - even a closer one - while a lone GA aircraft
+   still shows normally whenever nothing commercial happens to be around. Off by default.
+6. **OpenSky.** Since 2026-03-18 basic auth is gone; it is OAuth2 client credentials now.
    Create an API client on your OpenSky account page and paste the client id and secret.
    Blank falls back to anonymous access (~400 credits/day), which will not sustain a
    continuous display.
-6. **AeroAPI (optional).** A FlightAware AeroAPI key adds airline name, origin/destination
+7. **AeroAPI (optional).** A FlightAware AeroAPI key adds airline name, origin/destination
    and aircraft type. Without it you still get callsign, altitude, speed, distance and
    bearing. GA aircraft have no filed route even with AeroAPI on.
-7. Press **Restart**. Tick **Start automatically when FPP starts** if you want it to survive
+8. Press **Restart**. Tick **Start automatically when FPP starts** if you want it to survive
    a reboot.
 
 **Content Setup > FlightMatrix - Status** shows a live preview of exactly what the daemon is
@@ -250,6 +254,7 @@ Stored in `/home/fpp/media/config/plugin.fpp-FlightMatrix`:
 | `Units` | `mi` or `km` |
 | `Radius` | search radius, in `Units` (legacy `RadiusKm` still honoured) |
 | `AltFloorFt`, `AltCeilingFt` | altitude band to show |
+| `PreferAirlines` | `1` lets an in-range airline flight take over the display from GA, even a closer one |
 | `Fps` | render frame rate (scroll smoothness only) |
 | `AccentColor`, `TextColor` | hex colors |
 | `IdleMode` | `blank`, `clock`, or `release` when nothing is in range |

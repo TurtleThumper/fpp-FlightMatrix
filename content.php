@@ -116,6 +116,9 @@ $useFppLocation = ($useFppLocation === false || $useFppLocation === '1' || $useF
 <p>Altitude floor (ft): <?php PrintSettingTextSaved("AltFloorFt", 0, 0, 8, 8, "fpp-FlightMatrix", "500"); ?>
    Altitude ceiling (ft): <?php PrintSettingTextSaved("AltCeilingFt", 0, 0, 8, 8, "fpp-FlightMatrix", "45000"); ?><br />
    The ceiling filters out high-altitude overflights that are not worth showing.</p>
+
+<p><?php PrintSettingCheckbox("Prefer commercial airlines over personal aircraft", "PreferAirlines", 0, 0, "1", "0", "fpp-FlightMatrix", "", "1"); ?><br />
+   Prefers commercial Airlines over small aircraft</p>
 </fieldset>
 </div>
 

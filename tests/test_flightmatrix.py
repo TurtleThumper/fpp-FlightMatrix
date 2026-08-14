@@ -38,6 +38,15 @@ def aircraft(icao: str, lat: float, alt: float = 30000, ground: bool = False) ->
                     on_ground=ground, origin_country="United States")
 
 
+def airline_aircraft(icao: str, lat: float, callsign: str = "DAL123") -> Aircraft:
+    # aircraft()'s own "CS" + icao callsign deliberately does not match
+    # AIRLINE_CALLSIGN (no digit follows the letters) - this one does, for
+    # exercising prefer_airlines.
+    ac = aircraft(icao, lat)
+    ac.callsign = callsign
+    return ac
+
+
 class TestSettings(unittest.TestCase):
     def setUp(self):
         self.path = pathlib.Path(tempfile.mkdtemp()) / "plugin.fpp-FlightMatrix"
@@ -475,6 +484,48 @@ class TestSelector(unittest.TestCase):
         # A single missed poll must not blank the display.
         self.assertIsNotNone(self.sel.update([], now=self.t + 15))
         self.assertIsNone(self.sel.update([], now=self.t + 200))
+
+    def test_prefer_airlines_off_by_default_lets_a_closer_ga_aircraft_win(self):
+        # Explicit regression check: without prefer_airlines on, a closer GA
+        # aircraft beats a farther airline flight like any other pair would.
+        got = self.sel.update([aircraft("ggg", 41.02), airline_aircraft("aaa", 41.2)], now=self.t)
+        self.assertEqual(got.icao24, "ggg")
+
+
+class TestSelectorPreferAirlines(unittest.TestCase):
+    def setUp(self):
+        self.sel = Selector(SelectorConfig(41.0, -112.0, 40, 500, 45000, prefer_airlines=True))
+        self.t = 1000.0
+
+    def test_initial_pick_prefers_a_farther_airline_over_a_closer_ga(self):
+        got = self.sel.update([aircraft("ggg", 41.02), airline_aircraft("aaa", 41.2)], now=self.t)
+        self.assertEqual(got.icao24, "aaa")
+
+    def test_airline_displaces_a_tracked_ga_aircraft_regardless_of_distance(self):
+        self.sel.update([aircraft("ggg", 41.02)], now=self.t)
+        got = self.sel.update([aircraft("ggg", 41.02), airline_aircraft("aaa", 41.3)], now=self.t + 15)
+        self.assertEqual(got.icao24, "aaa")
+
+    def test_ga_never_displaces_a_tracked_airline_aircraft(self):
+        self.sel.update([airline_aircraft("aaa", 41.2)], now=self.t)
+        got = self.sel.update([airline_aircraft("aaa", 41.2), aircraft("ggg", 41.005)], now=self.t + 15)
+        self.assertEqual(got.icao24, "aaa")
+
+    def test_falls_back_to_ga_when_nothing_commercial_is_in_range(self):
+        got = self.sel.update([aircraft("ggg", 41.02)], now=self.t)
+        self.assertEqual(got.icao24, "ggg")
+
+    def test_a_decisively_closer_airline_still_takes_over_from_another_airline(self):
+        self.sel.update([airline_aircraft("aaa", 41.1, "DAL123")], now=self.t)
+        got = self.sel.update([airline_aircraft("aaa", 41.3, "DAL123"),
+                               airline_aircraft("bbb", 41.005, "SKW456")], now=self.t + 15)
+        self.assertEqual(got.icao24, "bbb")
+
+    def test_a_marginally_closer_airline_does_not_steal_the_display(self):
+        self.sel.update([airline_aircraft("aaa", 41.1, "DAL123")], now=self.t)
+        got = self.sel.update([airline_aircraft("aaa", 41.1, "DAL123"),
+                               airline_aircraft("bbb", 41.09, "SKW456")], now=self.t + 15)
+        self.assertEqual(got.icao24, "aaa")
 
 
 class TestAeroAPI(unittest.TestCase):
