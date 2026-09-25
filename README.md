@@ -127,11 +127,16 @@ fields auto-save when they lose focus.
 5. **OpenSky.** Since 2026-03-18 basic auth is gone; it is OAuth2 client credentials now.
    Create an API client on your OpenSky account page and paste the client id and secret.
    Blank falls back to anonymous access (~400 credits/day), which will not sustain a
-   continuous display.
-6. **AeroAPI (optional).** A FlightAware AeroAPI key adds airline name, origin/destination
+   continuous display. Leave the poll interval at 30s or higher (see Cost control).
+6. **Active hours (optional).** Pick a local start and end time to only poll during waking
+   hours. Outside the window it makes no API calls and the panel shows OFF HOURS. Leave the
+   start on "Always on" to poll around the clock. Overnight windows (e.g. 6 AM to 2 AM) work.
+7. **Display (optional).** Set brightness (1-100%), the clock format (12 or 24 hour), and what
+   to show when nothing is overhead (blank / clock / release).
+8. **AeroAPI (optional).** A FlightAware AeroAPI key adds airline name, origin/destination
    and aircraft type. Without it you still get callsign, altitude, speed, distance and
    bearing. GA aircraft have no filed route even with AeroAPI on.
-7. Press **Restart**. Tick **Start automatically when FPP starts** if you want it to survive
+9. Press **Restart**. Tick **Start automatically when FPP starts** if you want it to survive
    a reboot.
 
 ## Verify
@@ -150,7 +155,7 @@ python3 -m flightmatrix.geocode 84075 us
 python3 -m flightmatrix.render --dump /tmp/frame.png
 python3 -m flightmatrix.render --dump /tmp/scrolled.png --seconds 3
 
-# offline test suite, 56 tests, no network and no FPP
+# offline test suite, 74 tests, no network and no FPP
 python3 -m unittest discover -s tests -t .
 ```
 
@@ -178,6 +183,20 @@ PocketBeagle runs TTL 365 days, cap 250/day. Real cost has been ~$0.005 per uniq
 
 Watch **Status > FlightMatrix - Status** for queries used today.
 
+### OpenSky (not AeroAPI) has its own budget
+
+OpenSky's authenticated budget is about 4000 requests/day, so polling faster than every ~22s
+exhausts it and the API returns 429. The poll interval is therefore floored at 30s (the daemon
+enforces it even if the setting is lower), and on a 429 it backs off for the window OpenSky
+asks for instead of hammering. When it is being throttled the panel shows OPENSKY LIMIT rather
+than pretending the sky is empty. **Active hours** stretch this further: a 7 AM to 11 PM window
+is 16h of polling instead of 24h, and overnight it spends nothing.
+
+### Idle display states
+
+When there is no aircraft to show, the clock idle mode labels *why*: `NO TRAFFIC` (nothing in
+range), `OFF HOURS` (outside the active-hours window), or `OPENSKY LIMIT` (rate-limited).
+
 ## Settings
 
 Stored in `/home/fpp/media/config/plugin.fpp-FlightMatrix`:
@@ -191,9 +210,12 @@ Stored in `/home/fpp/media/config/plugin.fpp-FlightMatrix`:
 | `Radius` | search radius, in `Units` (legacy `RadiusKm` still honoured) |
 | `AltFloorFt`, `AltCeilingFt` | altitude band to show |
 | `Fps` | render frame rate (scroll smoothness only) |
+| `Brightness` | output brightness 1-100% (default 100); dims everything FlightMatrix draws |
 | `AccentColor`, `TextColor` | hex colors |
 | `IdleMode` | `blank`, `clock`, or `release` when nothing is in range |
-| `PollIntervalSec` | OpenSky poll cadence |
+| `ClockFormat` | `12` (7:40 PM) or `24` (19:40) for the clock idle mode (default `12`) |
+| `PollIntervalSec` | OpenSky poll cadence; floored at 30 (see below) |
+| `ActiveStart`, `ActiveEnd` | local `HH:MM` window to poll within; empty = always on |
 | `OpenSkyClientId`, `OpenSkyClientSecret` | OAuth2 client credentials |
 | `AeroApiEnabled`, `AeroApiKey`, `AeroApiDailyCap`, `AeroApiCacheDays`, `AeroApiMaxEntries` | AeroAPI (see cost control) |
 | `AutoStart` | start the daemon when fppd starts |
@@ -222,7 +244,7 @@ flightmatrix/font.py        the bitmap fonts and bearing arrows
 flightmatrix/render.py      frame composition, stdlib only
 flightmatrix/output.py      the shared-memory writer
 flightmatrix/daemon.py      the loop; writes its own pid file
-tests/                    offline tests (56)
+tests/                    offline tests (74)
 ```
 
 ## FPP 9.5.x compatibility notes

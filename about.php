@@ -20,7 +20,12 @@ they lose focus.</p>
 <li>Choose <b>units</b> (miles/km) and a <b>search radius</b>.</li>
 <li>Set the <b>altitude floor</b>. Low shows nearby general-aviation traffic (usually no
     route); ~10000 ft favors airliners, which carry airline, route and aircraft type.</li>
-<li>Register an API client on your OpenSky account page and paste the client id and secret.</li>
+<li>Register an API client on your OpenSky account page and paste the client id and secret.
+    Keep the poll interval at 30s or higher so you do not exhaust OpenSky's daily budget.</li>
+<li>Optionally set <b>active hours</b> so it only polls during waking hours (no API calls
+    overnight; the panel shows OFF HOURS outside the window).</li>
+<li>Optionally tune the display: <b>brightness</b> (1-100%), <b>clock format</b> (12 or 24
+    hour), and what to show when nothing is overhead.</li>
 <li>Optionally add a FlightAware AeroAPI key for airline, route and aircraft type.</li>
 <li>Press <b>Restart</b>. Tick <b>Start automatically when FPP starts</b> to survive reboots.</li>
 </ol>
@@ -46,8 +51,11 @@ their line falls back to the origin airport or country even with AeroAPI enabled
 
 <h3>Data sources and cost</h3>
 <p>OpenSky requires OAuth2 client credentials as of 2026-03-18; anonymous access still works
-but is capped around 400 requests a day, which is not enough for a continuous display.
-AeroAPI bills per query, so lookups are cached on disk per callsign with a long TTL and a
+but is capped around 400 requests a day, which is not enough for a continuous display. The
+authenticated budget is about 4000/day, so the poll interval is floored at 30s and the daemon
+backs off on a 429 (the panel shows OPENSKY LIMIT while throttled). Active hours cut the spend
+further by not polling overnight.</p>
+<p>AeroAPI bills per query, so lookups are cached on disk per callsign with a long TTL and a
 hard daily cap. Once the cap is reached, lookups stop until midnight and cached callsigns
 keep working.</p>
 
