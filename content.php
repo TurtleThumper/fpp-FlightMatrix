@@ -136,8 +136,8 @@ $unitLabel = $currentUnits === "km" ? "kilometers" : "miles";
    credentials. Create an API client on your OpenSky account page and paste the values below.
    Leaving them blank falls back to anonymous access, which is capped at roughly 400 requests
    per day and will not sustain a continuous display.</p>
-<p>Client ID: <?php PrintSettingTextSaved("OpenSkyClientId", 0, 0, 64, 40, "fpp-FlightMatrix", ""); ?></p>
-<p>Client secret: <?php PrintSettingTextSaved("OpenSkyClientSecret", 0, 0, 64, 40, "fpp-FlightMatrix", ""); ?></p>
+<p>Client ID: <?php PrintSettingTextSaved("OpenSkyClientId", 0, 0, 129, 40, "fpp-FlightMatrix", ""); ?></p>
+<p>Client secret: <?php PrintSettingTextSaved("OpenSkyClientSecret", 0, 0, 129, 40, "fpp-FlightMatrix", ""); ?></p>
 <p>Poll interval (seconds): <?php PrintSettingTextSaved("PollIntervalSec", 0, 0, 5, 5, "fpp-FlightMatrix", "30"); ?><br />
    Do not go below 30 for a display that runs all day. OpenSky's authenticated budget is
    about 4000 requests/day, so polling faster than every ~22s exhausts it and the API starts
@@ -164,7 +164,7 @@ $unitLabel = $currentUnits === "km" ? "kilometers" : "miles";
    type. AeroAPI bills per query, so results are cached on disk per callsign and a hard
    daily cap is enforced.</p>
 <p><?php PrintSettingCheckbox("Enable AeroAPI lookups", "AeroApiEnabled", 0, 0, "1", "0", "fpp-FlightMatrix", "", "0"); ?></p>
-<p>API key: <?php PrintSettingTextSaved("AeroApiKey", 0, 0, 64, 40, "fpp-FlightMatrix", ""); ?></p>
+<p>API key: <?php PrintSettingTextSaved("AeroApiKey", 0, 0, 129, 40, "fpp-FlightMatrix", ""); ?></p>
 <p>Daily lookup rate: <?php PrintSettingSelect("AeroApiDailyCap", "AeroApiDailyCap", 0, 0, "250", $rateOptions, "fpp-FlightMatrix"); ?><br />
    How many new flights per day may be looked up. Once hit, lookups stop until midnight local
    time and cached callsigns keep working. Costs shown are worst case before caching.</p>
