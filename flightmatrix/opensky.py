@@ -24,6 +24,22 @@ MS_TO_KT = 1.94384
 log = logging.getLogger(__name__)
 
 
+def describe_error(exc: requests.RequestException) -> str:
+    """What went wrong, in words. The exception's own text has the whole URL in it,
+    and that says where the user lives."""
+    if exc.response is not None:
+        status = exc.response.status_code
+        hint = ", check the client ID and secret" if status in (400, 401, 403) else ""
+        return f"HTTP {status}{hint}"
+    if isinstance(exc, requests.exceptions.SSLError):
+        return "secure connection failed, check this FPP's date and time"
+    if isinstance(exc, requests.Timeout):
+        return "timed out"
+    if isinstance(exc, requests.ConnectionError):
+        return "could not connect, check this FPP's network"
+    return type(exc).__name__
+
+
 class OpenSkyRateLimited(RuntimeError):
     """OpenSky returned HTTP 429. Carries the retry-after in seconds so the
     caller can back off instead of hammering (which is what exhausts the daily

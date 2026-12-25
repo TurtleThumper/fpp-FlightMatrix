@@ -119,7 +119,7 @@ class Selector:
                 self.current = still_there
                 self._last_seen = now
             elif now - self._last_seen > GRACE_SEC:
-                log.info("Dropping %s, not seen for %.0fs", self._label(self.current), now - self._last_seen)
+                log.debug("Dropping %s, not seen for %.0fs", self._label(self.current), now - self._last_seen)
                 self.current = None
 
         if not candidates:
@@ -129,9 +129,9 @@ class Selector:
         if self.current is None:
             self.current = best
             self._last_seen = now
-            log.info("Now tracking %s at %.1f km", self._label(best), best.distance_km)
+            log.debug("Now tracking %s at %.1f km", self._label(best), best.distance_km)
         elif best.icao24 != self.current.icao24 and self._displaces(best, self.current):
-            log.info("Switching from %s (%.1f km) to %s (%.1f km)",
+            log.debug("Switching from %s (%.1f km) to %s (%.1f km)",
                      self._label(self.current), self.current.distance_km,
                      self._label(best), best.distance_km)
             self.current = best

@@ -20,6 +20,8 @@ The log is `plugin-fpp-FlightMatrix.log`, in FPP's File Manager under Logs.
 | Panels in the wrong order or upside down | [Panels in the wrong place](#panels-in-the-wrong-place) |
 | `CHECK CLOCK`, `OPENSKY LIMIT`, `OFF HOURS`, `NO TRAFFIC` | [Messages on the panel](#messages-on-the-panel) |
 | Flights without a route | [Missing routes](#missing-routes) |
+| `SET LOCATION`, or Status says no location | [Set your location](#set-your-location) |
+| A button says FPP could not run the command | [Buttons do nothing](#buttons-do-nothing) |
 | Santa is not showing | [Santa Tracker](#santa-tracker) |
 | No airline logo | [Missing logos](#missing-logos) |
 | "FPPOS upgraded, plugins must be reinstalled" | [After an FPP OS upgrade](#after-an-fpp-os-upgrade) |
@@ -76,7 +78,8 @@ Models. FPP creates `LED Panels` itself once a panel output is set up and enable
 
 Press **Test Pattern** on the Setup page. The corners should be red top left, green top right,
 blue bottom left and white bottom right. If they are not, correct the panel order or orientation
-on FPP's LED Panels page. Press **Restart** to go back to flights.
+on FPP's LED Panels page. It stops flights while it shows; press **Restart** to bring
+them back.
 
 ### Text is tiny, or does not fill the wall
 
@@ -96,6 +99,27 @@ These appear when the idle mode is set to show a clock.
 | `CHECK CLOCK` | The FPP's date is wrong, so secure connections fail | In FPP Settings > Time, set the NTP server to a plain hostname such as `pool.ntp.org`, without `https://` |
 
 `CHECK CLOCK` can also show briefly after power-up, until the clock syncs.
+
+## Setup
+
+### Set your location
+
+FlightMatrix does nothing until it knows where you are. On the Setup page, enter a postal code and
+press **Look Up**, or type the coordinates, then press **Restart**.
+
+### Buttons do nothing
+
+The buttons run FPP commands, so FPPD has to be running. If the plugin was only just installed and
+FPP does not know the commands yet, restart FPPD once.
+
+### Your keys are blank on the Setup page
+
+That is on purpose. **Saved** beside a key means it is stored; it is never shown again. To change one,
+paste the new value, press **Save**, then **Restart**.
+
+Versions before 1.4.0 kept keys in a settings file that anyone on your network could read, and that
+FPP backups include. Updating moves them. If other people use your network, or you have shared a
+backup, make new keys with OpenSky and FlightAware.
 
 ## Flight data
 

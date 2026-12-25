@@ -17,15 +17,17 @@ import time
 
 import requests
 
+from . import migrate
 from .aeroapi import AeroAPI, FlightInfo
 from .auth import OpenSkyAuth
 from .logos import Logo, Logos
-from .opensky import Aircraft, OpenSky, OpenSkyRateLimited
+from .opensky import Aircraft, OpenSky, OpenSkyRateLimited, describe_error
 from .output import OverlayError, OverlayOutput
 from .render import Renderer, Theme, airline_code
 from .santa import Santa, SantaDemo, SantaTracker
 from .selector import Selector, SelectorConfig
 from .settings import KM_PER_MILE, Settings, cache_dir, log_dir, pid_file, state_file
+from .turn import take
 
 log = logging.getLogger("flightmatrix")
 
@@ -43,6 +45,9 @@ SLOW_LOOKUP_SEC = 5.0
 # re-check this often in case the budget frees up sooner.
 RATE_LIMIT_RECHECK_CAP = 1800  # 30 minutes
 
+PURGE_SEC = 86400
+NO_LOCATION = "No location set. Set one on the Setup page, then press Restart."
+
 
 def setup_logging() -> None:
     handler = logging.handlers.WatchedFileHandler(str(log_dir() / "plugin-fpp-FlightMatrix.log"))
@@ -58,6 +63,8 @@ class FlightMatrix:
     def __init__(self, cfg: Settings):
         self.cfg = cfg
         self.running = True
+        # Nothing can be looked up, or measured from, without knowing where we are.
+        self.located = cfg.has_location()
         self.session = requests.Session()
 
         self.auth = OpenSkyAuth(cfg.str("OpenSkyClientId"), cfg.str("OpenSkyClientSecret"),
@@ -106,7 +113,7 @@ class FlightMatrix:
         self.santa: Santa | None = None
         self._santa_at = 0.0
         self.last_poll: float = 0.0
-        self.last_error: str = ""
+        self.last_error: str = "" if self.located else NO_LOCATION
         self.overlay_enabled = False
         self.attached = False
         # When rate-limited, back off until this monotonic time before polling
@@ -119,8 +126,12 @@ class FlightMatrix:
     # -- lifecycle ---------------------------------------------------------
 
     def stop(self, *_) -> None:
+        if not self.running:
+            return  # already on the way out
         log.info("Stop requested")
         self.running = False
+        # Leave at once, even out of a slow web request. run() still cleans up.
+        raise SystemExit(0)
 
     def write_state(self, ac=None) -> None:
         state = {
@@ -190,8 +201,8 @@ class FlightMatrix:
                     "Check the NTP server in FPP Settings > Time: use a plain hostname "
                     "such as pool.ntp.org, without https://")
             else:
-                self.last_error = f"OpenSky: {exc}"
-            log.warning("OpenSky poll failed: %s", exc)
+                self.last_error = f"OpenSky: {describe_error(exc)}"
+            log.warning("OpenSky poll failed: %s", self.last_error)
             # Feed the selector nothing rather than returning early, so the grace
             # timer still runs and a stale aircraft eventually clears.
             aircraft = []
@@ -271,13 +282,15 @@ class FlightMatrix:
         self.attached = False
         try:
             self.attach()
-            self.last_error = ""
+            self.last_error = "" if self.located else NO_LOCATION
         except (OverlayError, OSError) as exc:
             # RequestException is an OSError. fppd is probably still coming up.
             log.warning("Could not reattach to the overlay model, will retry: %s", exc)
             self.last_error = f"Waiting for FPP: {exc}"
 
     def track_santa(self, now: float) -> None:
+        if not self.located:
+            return
         if self.santa is not None and self.santa.demo and not self.demo_enabled:
             self.santa = None
             self.write_state(self.selector.current)
@@ -301,14 +314,6 @@ class FlightMatrix:
         signal.signal(signal.SIGTERM, self.stop)
         signal.signal(signal.SIGINT, self.stop)
 
-        # The daemon writes its own pid file. Capturing it from the launching
-        # shell is fragile (background-job vs child pid), so make the process
-        # that actually knows its pid the one that records it.
-        try:
-            pid_file().write_text(str(os.getpid()), encoding="utf-8")
-        except OSError as exc:
-            log.warning("Could not write the pid file: %s", exc)
-
         log.info("FlightMatrix starting, model=%s poll=%ss fps=%s",
                  self.cfg.overlay_model(), self.poll_interval, self.cfg.int("Fps", 20))
 
@@ -318,9 +323,12 @@ class FlightMatrix:
             log.error("Cannot attach to the overlay model: %s", exc)
             self.last_error = str(exc)
             self.write_state()
+            self.forget_pid()
             return 1
 
+        self.write_state()  # so the Setup page can tell it is up
         next_poll = 0.0
+        next_purge = 0.0
         next_check = time.time() + FPPD_CHECK_SEC
         last_lookup = 0.0  # monotonic
         try:
@@ -328,7 +336,10 @@ class FlightMatrix:
                 now = time.time()
                 active = self._within_active_hours(now)
                 self.track_santa(now)
-                if self.santa is not None:
+                if now >= next_purge:
+                    self.aero.purge_expired()
+                    next_purge = now + PURGE_SEC
+                if self.santa is not None or not self.located:
                     # Flights are hidden, so do not spend OpenSky or AeroAPI on them.
                     if now >= next_poll:
                         self.write_state()
@@ -381,7 +392,11 @@ class FlightMatrix:
         # a stale aircraft.
         current = None if off_hours or self.santa else self.selector.current
 
-        if current is None and self.santa is None and self.idle_mode == "release":
+        idle_mode = self.idle_mode
+        if not self.located and idle_mode == "blank":
+            idle_mode = "clock"  # a blank panel would not say what is missing
+
+        if current is None and self.santa is None and idle_mode == "release":
             # Give the panel back so sequences can use it while nothing is overhead.
             if self.overlay_enabled:
                 self.output.clear()
@@ -398,7 +413,9 @@ class FlightMatrix:
         elif current is None:
             # Distinguish "genuinely nothing overhead" from off-hours, a wrong
             # clock or OpenSky rate-limiting us - all would look like empty sky.
-            if off_hours:
+            if not self.located:
+                label = "SET LOCATION"
+            elif off_hours:
                 label = "OFF HOURS"
             elif self.rate_limited_until > now:
                 label = "OPENSKY LIMIT"
@@ -406,7 +423,7 @@ class FlightMatrix:
                 label = "CHECK CLOCK"
             else:
                 label = None
-            frame = self.renderer.render_idle(self.idle_mode, now, label=label)
+            frame = self.renderer.render_idle(idle_mode, now, label=label)
         else:
             frame = self.renderer.render_flight(current, self.info, now, others=self.others,
                                                 logo=self.logo)
@@ -427,16 +444,33 @@ class FlightMatrix:
             log.warning("Could not release the overlay model: %s", exc)
         self.output.close()
         self.write_state()
+        self.forget_pid()
+
+    @staticmethod
+    def forget_pid() -> None:
+        # After a restart the file already belongs to the next daemon.
         try:
-            pid_file().unlink(missing_ok=True)
+            if pid_file().read_text(encoding="utf-8").strip() == str(os.getpid()):
+                pid_file().unlink()
         except OSError:
             pass
 
 
 def main() -> int:
+    # Launched by fppd, so drop any of its files and sockets that came along. Held
+    # open, they could stop fppd from restarting.
+    os.closerange(3, 1024)
     setup_logging()
-    cfg = Settings.load()
-    return FlightMatrix(cfg).run()
+    try:
+        turn = take()  # held until this process exits
+        if turn is None:
+            log.error("Another FlightMatrix is still using the panel, giving up")
+            return 1
+        migrate.run()
+        return FlightMatrix(Settings.load()).run()
+    except Exception:
+        log.exception("FlightMatrix stopped unexpectedly")
+        return 1
 
 
 if __name__ == "__main__":

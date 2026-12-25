@@ -20,7 +20,7 @@ they lose focus.</p>
 <li>Choose <b>units</b> (miles/km) and a <b>search radius</b>.</li>
 <li>Set the <b>altitude floor</b>. Low shows nearby general-aviation traffic (usually no
     route); ~10000 ft favors airliners, which carry airline, route and aircraft type.</li>
-<li>Register an API client on your OpenSky account page and paste the client id and secret.
+<li>Register an API client on your OpenSky account page, then save the client id and secret.
     Keep the poll interval at 30s or higher so you do not exhaust OpenSky's daily budget.</li>
 <li>Optionally set <b>active hours</b> so it only polls during waking hours (no API calls
     overnight; the panel shows OFF HOURS outside the window).</li>
@@ -52,17 +52,17 @@ shows a recording of his 2026 flight on any day. Not affiliated with NORAD.</p>
 <p><b>FlightMatrix - Status</b> shows the panel as FPP is driving it, refreshed every 10 seconds.</p>
 
 <h3>Triggering from playlists</h3>
-<p>The plugin registers two FPP commands, <b>FlightMatrix Start</b> and <b>FlightMatrix Stop</b>,
-so the display can be turned on and off from playlists, schedules and events. Commands are
-only picked up after <code>fppd</code> restarts following install.</p>
+<p>The plugin adds four FPP commands, <b>FlightMatrix Start</b>, <b>Stop</b>, <b>Restart</b> and
+<b>Test Pattern</b>, so playlists, schedules and events can control the display. They return right
+away; starting takes a few more seconds.</p>
 
 <h3>How it draws</h3>
 <p>FlightMatrix writes RGB pixels straight into the overlay model's shared-memory buffer
 (<code>/dev/shm/FPP-Model-Overlay-Buffer-&lt;model&gt;</code>) and sets the dirty flag, which is
 the supported path for external programs. It does not touch channel data directly and does
 not restart <code>fppd</code>. When the model state is set back to Disabled, sequences take the
-panel back. The daemon runs as root (fppd creates the buffer as root) via passwordless
-sudo, which stock FPP images allow.</p>
+panel back. The daemon runs as root because fppd creates the buffer as root. FPP starts it
+through the plugin's commands.</p>
 
 <h3>What each line shows</h3>
 <p>The headline is the airline callsign as flight trackers show it (<code>SKW 3291</code>,
@@ -70,14 +70,20 @@ sudo, which stock FPP images allow.</p>
 airline detail come from AeroAPI. General-aviation aircraft usually have no filed route, so
 their line falls back to the origin airport or country even with AeroAPI enabled.</p>
 
-<h3>Data sources and cost</h3>
+<h3>Your keys and data</h3>
+<p>API keys are kept in <code>plugindata/fpp-FlightMatrix/</code> on this FPP, not with the other
+settings, and the Setup page never shows them again. Flight numbers and routes from AeroAPI are kept
+there too, for as many days as you choose; <b>Clear Flight Cache</b> deletes them. Uninstalling the
+plugin removes all of it.</p>
+
+<h3>Data sources and limits</h3>
 <p>OpenSky requires OAuth2 client credentials as of 2026-03-18; anonymous access still works
 but is capped around 400 requests a day, which is not enough for a continuous display. The
 authenticated budget is about 4000/day, so the poll interval is floored at 30s and the daemon
-backs off on a 429 (the panel shows OPENSKY LIMIT while throttled). Active hours cut the spend
+backs off on a 429 (the panel shows OPENSKY LIMIT while throttled). Active hours cut the use
 further by not polling overnight.</p>
-<p>AeroAPI bills per query, so lookups are cached on disk per callsign with a long TTL and a
-hard daily cap. Once the cap is reached, lookups stop until midnight and cached callsigns
+<p>AeroAPI needs your own FlightAware account, which may charge you for lookups. Answers are saved
+per callsign, and there is a daily cap. Once the cap is reached, lookups stop until midnight and cached callsigns
 keep working.</p>
 
 <h3>Credits</h3>

@@ -1,12 +1,6 @@
 [
-{ "name": "FlightMatrix Start",
-  "script": "start.sh",
-  "args": [
-  ]
-},
-{ "name": "FlightMatrix Stop",
-  "script": "stop.sh",
-  "args": [
-  ]
-}
+    { "name": "FlightMatrix Start", "script": "start.sh", "args": [] },
+    { "name": "FlightMatrix Stop", "script": "stop.sh", "args": [] },
+    { "name": "FlightMatrix Restart", "script": "restart.sh", "args": [] },
+    { "name": "FlightMatrix Test Pattern", "script": "test.sh", "args": [] }
 ]

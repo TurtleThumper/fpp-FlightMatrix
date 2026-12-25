@@ -697,7 +697,12 @@ def _main() -> int:
     if args.test_pattern:
         from .output import OverlayOutput
         from .settings import Settings
+        from .turn import take
 
+        turn = take()  # held until this process exits
+        if turn is None:
+            print("The panel is still in use, so no test pattern was drawn.")
+            return 1
         cfg = Settings.load()
         out = OverlayOutput(cfg.overlay_model())
         out.open()

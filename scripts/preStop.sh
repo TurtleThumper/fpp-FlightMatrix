@@ -1,8 +1,6 @@
 #!/bin/sh
 
-# fppd is going down. Stop the daemon so it releases the overlay model cleanly
-# rather than being killed mid-frame with the model still enabled.
+# fppd is going down. Tell the daemon to release the panel; this does not wait.
 
-PLUGIN_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-[ -x "${PLUGIN_DIR}/scripts/flightmatrixctl.sh" ] && "${PLUGIN_DIR}/scripts/flightmatrixctl.sh" stop
+"$(cd "$(dirname "$0")/.." && pwd)/scripts/flightmatrixctl.sh" stop
 exit 0

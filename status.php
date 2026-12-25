@@ -29,7 +29,7 @@
 <p><label><input type="checkbox" id="fwPreviewAuto" checked> Refresh every 10 seconds</label>
    <input type="button" class="buttons" id="fwPreviewNow" value="Refresh Now">
    <span id="fwPreviewInfo">Loading...</span></p>
-<canvas id="fwPreviewCanvas" width="0" height="0" style="max-width: 100%; background: #000;"
+<canvas id="fwPreviewCanvas" width="0" height="0" class="bg-black" style="max-width: 100%;"
     role="img" aria-label="Live preview of the LED panel"></canvas>
 </fieldset>
 </div>
@@ -107,7 +107,7 @@ function flightmatrixAutoPreview() {
 function flightmatrixRefreshStatus() {
     $.get('api/plugin/fpp-FlightMatrix/status')
         .done(function (d) {
-            $('#fwDaemon').text(d.running ? 'running (pid ' + d.pid + ')' : 'stopped');
+            $('#fwDaemon').text(!d.running ? 'stopped' : d.reporting ? 'running (pid ' + d.pid + ')' : 'starting');
             $('#fwModel').text(d.overlay_model || '-');
             var model = d.overlay_model || 'LED Panels';
             if (model !== flightmatrixPreview.model) {

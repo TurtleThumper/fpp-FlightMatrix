@@ -19,11 +19,15 @@ from dataclasses import dataclass
 
 import requests
 
+from .opensky import describe_error
+
 ZIP_URL = "https://api.zippopotam.us/{country}/{code}"
 
 # Deliberately loose: postal codes vary wildly by country. This only rejects the
 # obviously hostile before it reaches a URL.
 VALID_CODE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 -]{1,10}$")
+
+VALID_COUNTRY = re.compile(r"[a-z]{2}")
 
 log = logging.getLogger(__name__)
 
@@ -54,12 +58,15 @@ def lookup(code: str, country: str = "us", session: requests.Session | None = No
     if not VALID_CODE.match(code):
         raise GeocodeError(f"'{code}' does not look like a postal code")
 
+    if not VALID_COUNTRY.fullmatch(country):
+        raise GeocodeError("the country has to be a two-letter code")
+
     session = session or requests.Session()
     url = ZIP_URL.format(country=country, code=code.replace(" ", "%20"))
     try:
         resp = session.get(url, timeout=15)
     except requests.RequestException as exc:
-        raise GeocodeError(f"lookup failed: {exc}") from exc
+        raise GeocodeError(f"lookup failed: {describe_error(exc)}") from exc
 
     if resp.status_code == 404:
         raise GeocodeError(f"no match for {code.upper()} in country '{country}'")

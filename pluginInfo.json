@@ -1,30 +1,87 @@
 {
-	"repoName": "fpp-FlightMatrix",
-	"name": "FlightMatrix",
-	"author": "Matthew Eccles (TurtleThumper)",
-	"description": "Live ADS-B flight display for an FPP matrix. Polls OpenSky for aircraft overhead, enriches with FlightAware AeroAPI, and renders to a Pixel Overlay Model. Inspired by TheFlightWall by AxisNimble.",
-	"homeURL": "https://github.com/TurtleThumper/fpp-FlightMatrix",
-	"srcURL": "https://github.com/TurtleThumper/fpp-FlightMatrix.git",
-	"bugURL": "https://github.com/TurtleThumper/fpp-FlightMatrix/issues",
-	"iconURL": "https://raw.githubusercontent.com/TurtleThumper/fpp-FlightMatrix/main/icon.png",
-	"allowUpdates": 1,
-	"versions": [
-		{
-			"minFPPVersion": "9.0",
-			"maxFPPVersion": "9.99",
-			"branch": "main",
-			"sha": ""
-		},
-		{
-			"minFPPVersion": "10.0",
-			"maxFPPVersion": "0",
-			"branch": "main",
-			"sha": ""
-		}
-	],
-	"dependencies": {
-		"python": [
-			"requests"
-		]
-	}
+    "repoName": "fpp-FlightMatrix",
+    "name": "FlightMatrix",
+    "author": "Matthew Eccles (TurtleThumper)",
+    "description": "Shows aircraft flying near you on an LED matrix, using a Pixel Overlay Model. Aircraft positions come from OpenSky (opensky-network.org), which is sent the map area around your location and, if you add them, your OpenSky API client ID and secret. Optional: airline, route and aircraft type from FlightAware AeroAPI (aeroapi.flightaware.com), which needs your own FlightAware API key and is sent nearby flight numbers; finding your location from a postal code (api.zippopotam.us); and Santa's position on Christmas Eve (route.noradsanta.org). Flight numbers and routes seen are saved on this FPP for 30 days by default.",
+    "homeURL": "https://github.com/TurtleThumper/fpp-FlightMatrix",
+    "srcURL": "https://github.com/TurtleThumper/fpp-FlightMatrix.git",
+    "bugURL": "https://github.com/TurtleThumper/fpp-FlightMatrix/issues",
+    "iconURL": "https://raw.githubusercontent.com/TurtleThumper/fpp-FlightMatrix/main/icon.png",
+    "allowUpdates": 1,
+    "releaseNotesStyle": "gitHistory",
+    "privacy": {
+        "summary": "Asks OpenSky which aircraft are near the location you set and shows them on your panel. FlightAware, postal code and Santa lookups are optional.",
+        "sends": [
+            {
+                "to": "opensky-network.org",
+                "what": "the map area around your location",
+                "why": "to find aircraft near you",
+                "alwaysOn": false
+            },
+            {
+                "to": "auth.opensky-network.org",
+                "what": "your OpenSky client ID and secret, if you add them",
+                "why": "to sign in to OpenSky",
+                "alwaysOn": false
+            },
+            {
+                "to": "aeroapi.flightaware.com",
+                "what": "flight numbers seen near you and your API key",
+                "why": "to look up the airline, route and aircraft type",
+                "alwaysOn": false
+            },
+            {
+                "to": "api.zippopotam.us",
+                "what": "the postal code and country you enter",
+                "why": "to turn them into a map position",
+                "alwaysOn": false
+            },
+            {
+                "to": "route.noradsanta.org",
+                "what": "a request for Santa's route",
+                "why": "to show where Santa is",
+                "alwaysOn": false
+            }
+        ],
+        "collects": [
+            {
+                "what": "flight numbers and routes of aircraft seen near you",
+                "about": "third-parties",
+                "keptDays": 30,
+                "canDelete": true,
+                "where": "plugindata/fpp-FlightMatrix/cache/"
+            }
+        ],
+        "sensors": [],
+        "remoteAccess": "none",
+        "systemChanges": [
+            {
+                "kind": "service",
+                "what": "runs a background program as root while FlightMatrix is on, to draw on the panel"
+            }
+        ],
+        "closedCode": false,
+        "other": "With FlightAware on, lookups count against your own FlightAware account, up to a daily cap you set. You can change how long saved flights are kept."
+    },
+    "versions": [
+        {
+            "minFPPVersion": "10.0",
+            "maxFPPVersion": "0",
+            "branch": "listing-prep",
+            "sha": "",
+            "platforms": [
+                "Raspberry Pi",
+                "BeagleBone Black",
+                "BeagleBone 64",
+                "Armbian",
+                "Debian",
+                "Ubuntu"
+            ]
+        }
+    ],
+    "dependencies": {
+        "packages": [
+            "python3-requests"
+        ]
+    }
 }

@@ -1,31 +1,37 @@
 #!/bin/bash
 set -e
 
-# fpp-FlightMatrix install script
+# fpp-FlightMatrix install script. Also runs on every update and reinstall.
+# FPP has already installed python3-requests from pluginInfo.json by now.
 
 . ${FPPDIR}/scripts/common
+export MEDIADIR LOGDIR
 
 PLUGIN_DIR="${PLUGINDIR}/fpp-FlightMatrix"
+CTL="${PLUGIN_DIR}/scripts/flightmatrixctl.sh"
 
-# FPP 10+ installs pluginInfo.json "dependencies" for us. On FPP 9 that block is
-# ignored, so install requests here. The renderer is stdlib-only on purpose, so
-# this is the plugin's single dependency, and apt avoids pip fighting the system
-# Python on a BeagleBone.
-if ! python3 -c "import requests" >/dev/null 2>&1; then
-    apt-get update
-    apt-get install -y python3-requests
+chmod +x "${PLUGIN_DIR}/scripts/"*.sh "${PLUGIN_DIR}/commands/"*.sh "${PLUGIN_DIR}/callbacks.sh"
+
+# An update leaves the old code running. Stop it, then start the new code below.
+# Versions before 1.4.0 kept their pid file directly in plugindata.
+WAS_RUNNING=""
+for PIDFILE in "${MEDIADIR}/plugindata/fpp-FlightMatrix/daemon.pid" "${MEDIADIR}/plugindata/fpp-FlightMatrix.pid"; do
+    PID="$(cat "$PIDFILE" 2>/dev/null || true)"
+    if [ -n "$PID" ] && grep -q flightmatrix "/proc/$PID/cmdline" 2>/dev/null; then
+        WAS_RUNNING=1
+        kill "$PID" 2>/dev/null || true
+        for _ in $(seq 1 20); do
+            [ -d "/proc/$PID" ] || break
+            sleep 0.5
+        done
+    fi
+done
+
+# Creates the data folder and brings over anything an older version left behind.
+( cd "$PLUGIN_DIR" && python3 -m flightmatrix.migrate )
+
+if [ -n "$WAS_RUNNING" ]; then
+    "$CTL" start
 fi
 
-mkdir -p "${MEDIADIR}/plugindata"
-mkdir -p "${MEDIADIR}/plugindata/fpp-FlightMatrix-cache"
-
-chmod +x "${PLUGIN_DIR}/scripts/"*.sh
-chmod +x "${PLUGIN_DIR}/commands/"*.sh
-
-# commands/descriptions.json is only read by fppd at its own startup
-# (PluginManager::loadUserPlugins), so the FlightMatrix Start/Stop commands stay
-# invisible to playlists and schedules until fppd restarts.
-setSetting restartFlag 1
-
-echo "fpp-FlightMatrix installed. Create a Pixel Overlay Model for your panel, then"
-echo "configure the plugin under Content Setup > FlightMatrix - Setup."
+echo "fpp-FlightMatrix installed. Set it up under Content Setup > FlightMatrix - Setup."

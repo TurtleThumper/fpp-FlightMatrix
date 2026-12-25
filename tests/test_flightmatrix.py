@@ -20,7 +20,9 @@ import zlib
 
 import requests
 
-from flightmatrix import geocode
+from unittest import mock
+
+from flightmatrix import geocode, migrate, settings
 from flightmatrix.aeroapi import AeroAPI, FlightInfo
 from flightmatrix.daemon import FlightMatrix
 from flightmatrix.geocode import GeocodeError
@@ -83,6 +85,87 @@ class TestSettings(unittest.TestCase):
         self.assertEqual(cfg.rgb("AccentColor", (1, 2, 3)), (1, 2, 3))
 
 
+class TestDataFolder(unittest.TestCase):
+    """Where keys and other files live, and moving them out of the old places."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.media = pathlib.Path(folder.name)
+        env = mock.patch.dict(os.environ, {"MEDIADIR": folder.name})
+        env.start()
+        self.addCleanup(env.stop)
+        (self.media / "config").mkdir()
+        self.config = self.media / "config" / "plugin.fpp-FlightMatrix"
+
+    def test_keys_leave_the_public_settings_file(self):
+        self.config.write_bytes(b'Units = "mi"\nAeroApiKey = "abc=1"\nOpenSkyClientSecret = "s"\n'
+                                b'OpenSkyClientId = ""\nFps = "20"\n')
+        migrate.run()
+        self.assertEqual(self.config.read_bytes(), b'Units = "mi"\nFps = "20"\n')
+        self.assertEqual(settings.load_credentials(),
+                         {"AeroApiKey": "abc=1", "OpenSkyClientSecret": "s"})
+        cfg = Settings.load()
+        self.assertEqual(cfg.str("AeroApiKey"), "abc=1")
+        self.assertEqual(cfg.str("Fps"), "20")
+
+    def test_running_twice_changes_nothing(self):
+        self.config.write_bytes(b'AeroApiKey = "abc"\nFps = "20"\n')
+        migrate.run()
+        before = self.config.read_bytes(), settings.credentials_file().read_bytes()
+        migrate.run()
+        self.assertEqual((self.config.read_bytes(), settings.credentials_file().read_bytes()), before)
+
+    def test_a_restored_backup_does_not_replace_a_newer_key(self):
+        settings.save_credentials({"AeroApiKey": "new"})
+        self.config.write_bytes(b'AeroApiKey = "old"\nOpenSkyClientId = "id"\n')
+        migrate.run()
+        self.assertEqual(settings.load_credentials(), {"AeroApiKey": "new", "OpenSkyClientId": "id"})
+        self.assertNotIn(b"old", self.config.read_bytes())
+
+    @unittest.skipIf(os.name == "nt", "Windows has no such file modes")
+    def test_keys_are_private(self):
+        settings.save_credentials({"AeroApiKey": "abc"})
+        self.assertEqual(settings.credentials_file().stat().st_mode & 0o777, 0o600)
+
+    def test_saved_flights_move_and_strays_go(self):
+        data = self.media / "plugindata"
+        (data / "fpp-FlightMatrix-cache").mkdir(parents=True)
+        (data / "fpp-FlightMatrix-cache" / "DAL1.json").write_text("{}")
+        (data / "fpp-FlightMatrix-state.json").write_text("{}")
+        (data / "someone-else.json").write_text("{}")
+        migrate.run()
+        self.assertTrue((settings.cache_dir() / "DAL1.json").exists())
+        self.assertEqual({p.name for p in data.iterdir()}, {"fpp-FlightMatrix", "someone-else.json"})
+
+    def test_new_install_has_nothing_to_move(self):
+        migrate.run()
+        self.assertFalse(self.config.exists())
+        self.assertFalse(settings.credentials_file().exists())
+
+
+class TestNoLocation(unittest.TestCase):
+    def test_only_a_real_position_counts(self):
+        for lat, lon in (("", ""), ("41", ""), ("", "-112"), ("91", "0"), ("0", "181"),
+                         ("north", "west"), ("nan", "0")):
+            self.assertFalse(Settings({"Latitude": lat, "Longitude": lon}).has_location())
+        self.assertTrue(Settings({"Latitude": "0", "Longitude": "0"}).has_location())
+        self.assertFalse(Settings(dict(settings.DEFAULTS)).has_location())
+
+    def test_panel_asks_for_it_and_santa_waits(self):
+        fm = FlightMatrix(Settings({"SantaDemo": "1", "IdleMode": "blank"}))
+        fm.write_state = lambda ac=None: None
+        shown = []
+        fm.renderer = type("R", (), {
+            "render_idle": lambda self, mode, now, label=None: shown.append((mode, label))})()
+        fm.output = type("O", (), {"enable": lambda self: None,
+                                   "push": lambda self, frame: None})()
+        fm.track_santa(0.0)
+        fm.draw(0.0)
+        self.assertEqual(shown, [("clock", "SET LOCATION")])
+        self.assertIn("No location", fm.last_error)
+
+
 class TestUnits(unittest.TestCase):
     def setUp(self):
         self.path = pathlib.Path(tempfile.mkdtemp()) / "plugin.fpp-FlightMatrix"
@@ -131,6 +214,11 @@ class TestUnits(unittest.TestCase):
 
 
 class TestGeocode(unittest.TestCase):
+    def test_country_must_be_two_letters(self):
+        for bad in ("../x", "u", "usa", "us/90210?", "1a"):
+            with self.assertRaises(GeocodeError):
+                geocode.lookup("84075", bad)
+
     def test_rejects_hostile_codes(self):
         for bad in ("", "../../etc", "a" * 40, "84075; rm -rf /", "<script>"):
             with self.assertRaises(GeocodeError):
@@ -375,7 +463,7 @@ class TestClockError(unittest.TestCase):
         "not yet valid (_ssl.c:992)')))")
 
     def _poll(self, *results):
-        fm = FlightMatrix(Settings({"OverlayModel": "x", "IdleMode": "clock"}))
+        fm = FlightMatrix(Settings({"OverlayModel": "x", "IdleMode": "clock", "Latitude": "41.0", "Longitude": "-112.0"}))
         fm.write_state = lambda ac=None: None
         queue = list(results)
 
@@ -396,12 +484,22 @@ class TestClockError(unittest.TestCase):
         self.assertIn("NTP", fm.last_error)
         self.assertNotIn("HTTPSConnectionPool", fm.last_error)
 
-    def test_other_errors_are_reported_as_they_are(self):
-        for msg in ("Name or service not known", "certificate has expired",
-                    "401 Client Error: Unauthorized"):
-            fm = self._poll(requests.exceptions.ConnectionError(msg))
+    def test_errors_never_say_where_the_user_is(self):
+        url = "https://opensky-network.org/api/states/all?lamin=40.7&lomin=-112.4"
+        denied = requests.Response()
+        denied.status_code = 401
+        for exc, words in (
+                (requests.exceptions.ConnectionError("refused: " + url), "network"),
+                (requests.exceptions.ReadTimeout(url), "timed out"),
+                (requests.exceptions.SSLError("certificate has expired " + url), "date and time"),
+                (requests.exceptions.HTTPError("401 for " + url, response=denied), "HTTP 401"),
+                (requests.exceptions.InvalidURL(url), "InvalidURL")):
+            with self.assertLogs("flightmatrix", "WARNING") as logs:
+                fm = self._poll(exc)
             self.assertFalse(fm.clock_wrong)
-            self.assertEqual(fm.last_error, "OpenSky: " + msg)
+            for text in [fm.last_error, *logs.output]:
+                self.assertIn(words, text)
+                self.assertNotIn("lamin", text)
 
     def test_clears_once_the_clock_is_fixed(self):
         fm = self._poll(requests.exceptions.SSLError(self.NOT_YET_VALID), [])
@@ -618,6 +716,17 @@ class TestAeroAPI(unittest.TestCase):
         self.assertEqual(len(remaining), 3)
         # The three newest survive; the two oldest are gone.
         self.assertEqual(remaining, {"CS2", "CS3", "CS4"})
+
+    def test_expired_flights_are_deleted_but_not_the_daily_count(self):
+        api = AeroAPI("k", self.dir, cache_days=30)
+        old = time.time() - 31 * 86400
+        for name, stamp in (("OLD1", old), ("NEW1", None), ("query-count", old)):
+            path = self.dir / f"{name}.json"
+            path.write_text("{}")
+            if stamp:
+                os.utime(path, (stamp, stamp))
+        api.purge_expired()
+        self.assertEqual({p.stem for p in self.dir.glob("*.json")}, {"NEW1", "query-count"})
 
     def test_cache_unbounded_when_max_is_zero(self):
         api = AeroAPI("key", self.dir, enabled=False, max_entries=0)
@@ -976,7 +1085,7 @@ class TestFppdRestart(unittest.TestCase):
                 self.enables += 1
             def push(self, frame):
                 self.pushed.append(len(frame))
-        fm = FlightMatrix(Settings({"IdleMode": "clock"}))
+        fm = FlightMatrix(Settings({"IdleMode": "clock", "Latitude": "41.0", "Longitude": "-112.0"}))
         fm.write_state = lambda ac=None: None
         fm.output = Output()
         fm.attach()
@@ -1393,7 +1502,8 @@ class TestSanta(unittest.TestCase):
             self.assertEqual(len(portrait(size)), size * size * 3)
 
     def test_he_overrides_flights_and_hands_back(self):
-        fm = FlightMatrix(Settings({"SantaTracker": "1", "IdleMode": "release"}))
+        fm = FlightMatrix(Settings({"SantaTracker": "1", "IdleMode": "release",
+                                    "Latitude": "41.0", "Longitude": "-112.0"}))
         states, frames = [], []
 
         class Output:
@@ -1417,7 +1527,7 @@ class TestSanta(unittest.TestCase):
         self.assertEqual([s is None for s in states], [False, True])
 
     def test_numbers_hold_still_between_updates(self):
-        fm = FlightMatrix(Settings({"SantaTracker": "1"}))
+        fm = FlightMatrix(Settings({"SantaTracker": "1", "Latitude": "41.0", "Longitude": "-112.0"}))
         fm.write_state = lambda ac=None: None
         fm.santa_tracker = self.tracker()
         fm.track_santa(self.NOW)
@@ -1444,7 +1554,8 @@ class TestSanta(unittest.TestCase):
         self.assertIsNone(SantaDemo(0, 0, path=pathlib.Path("missing.json")).locate(self.NOW))
 
     def test_real_santa_beats_the_demo_and_unticking_stops_it(self):
-        fm = FlightMatrix(Settings({"SantaTracker": "1", "SantaDemo": "1"}))
+        fm = FlightMatrix(Settings({"SantaTracker": "1", "SantaDemo": "1",
+                                    "Latitude": "41.0", "Longitude": "-112.0"}))
         fm.write_state = lambda ac=None: None
         fm.santa_tracker = self.tracker()
         fm.track_santa(self.NOW)

@@ -41,18 +41,10 @@ $brightnessOptions = Array();
 foreach (Array(100, 90, 80, 70, 60, 50, 40, 30, 20, 10, 5) as $b)
     $brightnessOptions["$b%"] = "$b";
 
-// AeroAPI daily lookup cap presets. Label is what the user sees, value is what
-// is saved (PrintSettingSelect saves the value, shows the key). Costs are rough:
-// AeroAPI bills about $0.005 per flight lookup, so the daily dollar figure is the
-// worst case before caching, which drops it toward zero for recurring flights.
-$rateOptions = Array(
-    "50 / day  (~\$0.25/day)"        => "50",
-    "100 / day  (~\$0.50/day)"       => "100",
-    "250 / day  (~\$1.25/day)"       => "250",
-    "500 / day  (~\$2.50/day)"       => "500",
-    "1000 / day  (~\$5/day)"         => "1000",
-    "Effectively unlimited (5000)"   => "5000",
-);
+// AeroAPI daily lookup cap presets. The value is saved, the label is shown.
+$rateOptions = Array("Effectively unlimited (5000)" => "5000");
+foreach (Array(1000, 500, 250, 100, 50) as $n)
+    $rateOptions = Array("$n / day" => "$n") + $rateOptions;
 
 // Active-hours dropdowns: 12h labels, 24h "HH:MM" values on the hour.
 // "Always on" ("") disables the schedule.
@@ -77,6 +69,16 @@ $currentUnits = ReadSettingFromFile("Units", "fpp-FlightMatrix");
 if ($currentUnits === false || $currentUnits === "")
     $currentUnits = "mi";
 $unitLabel = $currentUnits === "km" ? "kilometers" : "miles";
+
+// API keys do not use FPP's setting fields: those save to a file FPP serves to
+// anyone on the network. api.php stores these, and never sends them back.
+function flightmatrixCredentialField($name, $label) {
+    echo "<p><label for='$name'>$label:</label>
+   <input type='password' id='$name' class='fwCredential' size='40' maxlength='256' autocomplete='new-password' style='max-width: 100%;'>
+   <input type='button' class='buttons' value='Save' onclick=\"flightmatrixSaveCredential('$name');\">
+   <input type='button' class='buttons' value='Remove' onclick=\"flightmatrixSaveCredential('$name', true);\">
+   <span id='{$name}State'></span></p>\n";
+}
 ?>
 
 <div id="flightmatrixLocation" class="settings">
@@ -84,6 +86,7 @@ $unitLabel = $currentUnits === "km" ? "kilometers" : "miles";
 <legend>Location</legend>
 
 <p>Set your location from a postal code, or enter the coordinates directly if you prefer.
+   Nothing is shown until this is set. The postal code goes to zippopotam.us to be looked up.
    The lookup runs once, here; the display never geocodes anything while it is running.</p>
 
 <p>Country: <?php PrintSettingSelect("Country", "Country", 0, 0, "us", $countryOptions, "fpp-FlightMatrix"); ?>
@@ -92,8 +95,8 @@ $unitLabel = $currentUnits === "km" ? "kilometers" : "miles";
    <input type="button" class="buttons" value="Look Up" onclick="flightmatrixGeocode();">
    <span id="fwGeoResult"></span></p>
 
-<p>Latitude: <?php PrintSettingTextSaved("Latitude", 0, 0, 12, 12, "fpp-FlightMatrix", "41.089"); ?>
-   Longitude: <?php PrintSettingTextSaved("Longitude", 0, 0, 12, 12, "fpp-FlightMatrix", "-112.064"); ?><br />
+<p>Latitude: <?php PrintSettingTextSaved("Latitude", 0, 0, 12, 12, "fpp-FlightMatrix", ""); ?>
+   Longitude: <?php PrintSettingTextSaved("Longitude", 0, 0, 12, 12, "fpp-FlightMatrix", ""); ?><br />
    Decimal degrees. Negative longitude for the western hemisphere. Look Up overwrites both.</p>
 
 <p>Units: <?php PrintSettingSelect("Units", "Units", 0, 0, "mi", $unitOptions, "fpp-FlightMatrix", "", "flightmatrixUnitsChanged"); ?>
@@ -143,25 +146,6 @@ $unitLabel = $currentUnits === "km" ? "kilometers" : "miles";
 
 <br />
 
-<script type="text/javascript">
-// Mask a credential field and add a Show/Hide button. Done here rather than with
-// FPP's PrintSettingPasswordSaved so the browser can be told not to autofill:
-// these fields save on change, so an autofilled login would overwrite the key.
-function flightmatrixMaskField(id) {
-    var field = $('#' + id);
-    field.attr({ type: 'password', autocomplete: 'new-password' });
-    $('<input type="button" class="buttons" value="Show">')
-        .attr({ id: id + 'ShowHide', 'aria-controls': id })
-        .on('click', function () {
-            var hidden = field.attr('type') === 'password';
-            field.attr('type', hidden ? 'text' : 'password');
-            $(this).val(hidden ? 'Hide' : 'Show');
-        })
-        .insertAfter(field)
-        .before(' ');
-}
-</script>
-
 <div id="flightmatrixSanta" class="settings">
 <fieldset>
 <legend>Santa Tracker</legend>
@@ -181,12 +165,12 @@ function flightmatrixMaskField(id) {
 <fieldset>
 <legend>OpenSky (positions)</legend>
 <p>OpenSky is the ADS-B position source. Since 2026-03-18 it requires OAuth2 client
-   credentials. Create an API client on your OpenSky account page and paste the values below.
+   credentials. Create an API client on your OpenSky account page and save both values below. They are
+   kept on this FPP and never shown again.
    Leaving them blank falls back to anonymous access, which is capped at roughly 400 requests
    per day and will not sustain a continuous display.</p>
-<p>Client ID: <?php PrintSettingTextSaved("OpenSkyClientId", 0, 0, 129, 145, "fpp-FlightMatrix", ""); ?></p>
-<p>Client secret: <?php PrintSettingTextSaved("OpenSkyClientSecret", 0, 0, 129, 145, "fpp-FlightMatrix", ""); ?></p>
-<script>flightmatrixMaskField('OpenSkyClientSecret');</script>
+<?php flightmatrixCredentialField("OpenSkyClientId", "Client ID"); ?>
+<?php flightmatrixCredentialField("OpenSkyClientSecret", "Client secret"); ?>
 <p>Poll interval (seconds): <?php PrintSettingTextSaved("PollIntervalSec", 0, 0, 5, 5, "fpp-FlightMatrix", "30"); ?><br />
    Do not go below 30 for a display that runs all day. OpenSky's authenticated budget is
    about 4000 requests/day, so polling faster than every ~22s exhausts it and the API starts
@@ -210,23 +194,26 @@ function flightmatrixMaskField(id) {
 <legend>FlightAware AeroAPI (airline, route, aircraft type)</legend>
 <p>Optional. Without it the display shows callsign, altitude, speed and distance only.
    With it you also get the airline name, origin and destination airports, and the aircraft
-   type. AeroAPI bills per query, so results are cached on disk per callsign and a hard
-   daily cap is enforced.</p>
+   type. It needs your own FlightAware account, which may charge you for lookups, so answers are
+   saved and there is a daily cap.</p>
 <p><?php PrintSettingCheckbox("Enable AeroAPI lookups", "AeroApiEnabled", 0, 0, "1", "0", "fpp-FlightMatrix", "", "0"); ?></p>
-<p>API key: <?php PrintSettingTextSaved("AeroApiKey", 0, 0, 129, 145, "fpp-FlightMatrix", ""); ?></p>
-<script>flightmatrixMaskField('AeroApiKey');</script>
-<p>Daily lookup rate: <?php PrintSettingSelect("AeroApiDailyCap", "AeroApiDailyCap", 0, 0, "250", $rateOptions, "fpp-FlightMatrix"); ?><br />
+<?php flightmatrixCredentialField("AeroApiKey", "API key"); ?>
+<p>Daily lookup rate: <?php PrintSettingSelect("AeroApiDailyCap", "AeroApiDailyCap", 0, 0, "100", $rateOptions, "fpp-FlightMatrix"); ?><br />
    How many new flights per day may be looked up. Once hit, lookups stop until midnight local
-   time and cached callsigns keep working. Costs shown are worst case before caching. On walls
+   time and cached callsigns keep working. On walls
    big enough to list nearby flights, those are looked up too.</p>
 <p>Cache TTL (days): <?php PrintSettingTextSaved("AeroApiCacheDays", 0, 0, 4, 4, "fpp-FlightMatrix", "30"); ?><br />
-   Flight numbers keep much the same schedule, so saved answers keep spend low. 30 is a good
+   Flight numbers keep much the same schedule, so saved answers are reused. 30 is a good
    setting; much longer risks showing routes from an old schedule.
    This is the real lever for hitting the API less - a longer TTL means cached flights are
    reused instead of re-looked-up.</p>
 <p>Max cached flights: <?php PrintSettingTextSaved("AeroApiMaxEntries", 0, 0, 6, 6, "fpp-FlightMatrix", "10000"); ?><br />
    Upper bound on the local cache; the oldest are dropped past this. 10000 flights is a few MB
    and more than a single airport sees, so it rarely evicts anything.</p>
+<p><input type="button" class="buttons" value="Clear Flight Cache" onclick="flightmatrixClearCache();">
+   <span id="fwCacheResult"></span><br />
+   Deletes the saved flight numbers and routes. Each flight is then looked up again when it next
+   appears.</p>
 </fieldset>
 </div>
 
@@ -237,13 +224,14 @@ function flightmatrixMaskField(id) {
 <legend>Control</legend>
 <p><?php PrintSettingCheckbox("Start automatically when FPP starts", "AutoStart", 0, 0, "1", "0", "fpp-FlightMatrix", "", "0"); ?></p>
 <p>
-<input type="button" class="buttons" value="Start" onclick="flightmatrixControl('start');">
-<input type="button" class="buttons" value="Stop" onclick="flightmatrixControl('stop');">
-<input type="button" class="buttons" value="Restart" onclick="flightmatrixControl('restart');">
-<input type="button" class="buttons" value="Test Pattern" onclick="flightmatrixControl('test');">
+<input type="button" class="buttons" value="Start" onclick="flightmatrixControl('Start');">
+<input type="button" class="buttons" value="Stop" onclick="flightmatrixControl('Stop');">
+<input type="button" class="buttons" value="Restart" onclick="flightmatrixControl('Restart');">
+<input type="button" class="buttons" value="Test Pattern" onclick="flightmatrixControl('Test Pattern');">
 </p>
 <p>Settings above take effect on Restart. Test Pattern draws a labelled frame with fake
-   flight data so you can check the overlay model geometry without waiting for an aircraft.</p>
+   flight data so you can check the overlay model geometry without waiting for an aircraft.
+   It stops flights; press Restart to bring them back.</p>
 <div id="flightmatrixControlResult"></div>
 </fieldset>
 </div>
@@ -290,10 +278,51 @@ function flightmatrixDetectWall() {
 $(document).ready(function () {
     flightmatrixDetectWall();
     $('#OverlayModel').on('change', flightmatrixDetectWall);
+    $.getJSON('api/plugin/fpp-FlightMatrix/credentials').done(flightmatrixShowCredentials);
 });
 
 function flightmatrixUnitsChanged() {
     $('#fwUnitLabel').text($('#Units').val() === 'km' ? 'kilometers' : 'miles');
+}
+
+function flightmatrixPost(endpoint, body) {
+    return $.ajax({ url: 'api/plugin/fpp-FlightMatrix/' + endpoint, type: 'POST', dataType: 'json',
+                    contentType: 'application/json', data: JSON.stringify(body || {}) });
+}
+
+function flightmatrixWhy(xhr) {
+    return (xhr.responseJSON && xhr.responseJSON.message) || (xhr.status + ' ' + xhr.statusText);
+}
+
+function flightmatrixShowCredentials(saved) {
+    $('.fwCredential').each(function () {
+        $('#' + this.id + 'State').text(saved[this.id] ? 'Saved' : 'Not set');
+    });
+}
+
+function flightmatrixSaveCredential(name, remove) {
+    var field = $('#' + name), value = remove ? '' : $.trim(field.val());
+    if (!remove && value === '') {
+        $('#' + name + 'State').text('Paste the value first.');
+        return;
+    }
+    if (remove && !confirm('Remove the saved value?'))
+        return;
+    flightmatrixPost('credentials', { name: name, value: value })
+        .done(function (saved) {
+            field.val('');
+            flightmatrixShowCredentials(saved);
+            $('#' + name + 'State').append('. Press Restart to use the change.');
+        })
+        .fail(function (xhr) { $('#' + name + 'State').text(flightmatrixWhy(xhr)); });
+}
+
+function flightmatrixClearCache() {
+    if (!confirm('Delete all saved flights?'))
+        return;
+    flightmatrixPost('clearcache')
+        .done(function (d) { $('#fwCacheResult').text('Deleted ' + d.removed + ' saved flights.'); })
+        .fail(function (xhr) { $('#fwCacheResult').text(flightmatrixWhy(xhr)); });
 }
 
 function flightmatrixGeocode() {
@@ -303,7 +332,7 @@ function flightmatrixGeocode() {
         return;
     }
     $('#fwGeoResult').text('Looking up...');
-    $.get('api/plugin/fpp-FlightMatrix/geocode/' + encodeURIComponent(code))
+    flightmatrixPost('geocode', { code: code, country: $('#Country').val() || 'us' })
         .done(function (d) {
             if (d.status === 'OK') {
                 // The endpoint has already saved these; mirror them into the
@@ -316,18 +345,40 @@ function flightmatrixGeocode() {
             }
         })
         .fail(function (xhr) {
-            $('#fwGeoResult').text('Lookup failed: ' + xhr.status + ' ' + xhr.statusText);
+            $('#fwGeoResult').text('Lookup failed: ' + flightmatrixWhy(xhr));
         });
 }
 
+// The buttons run the same FPP commands playlists use. A command only gets things
+// going, so ask the status afterwards how it went.
 function flightmatrixControl(action) {
-    $('#flightmatrixControlResult').html('Working...');
-    $.get('api/plugin/fpp-FlightMatrix/' + action)
-        .done(function (data) {
-            $('#flightmatrixControlResult').html($('<div>').text(data.message ? data.message : JSON.stringify(data)));
+    var result = $('#flightmatrixControlResult').text('Working...');
+    $.ajax({ url: 'api/command', type: 'POST', contentType: 'application/json', dataType: 'text',
+             data: JSON.stringify({ command: 'FlightMatrix ' + action, args: [] }) })
+        .done(function () {
+            if (action === 'Test Pattern')
+                result.text('The test pattern should appear within a few seconds. Press Restart for flights.');
+            else
+                flightmatrixAwait(action !== 'Stop', 15);
         })
         .fail(function (xhr) {
-            $('#flightmatrixControlResult').html($('<div>').text('Failed: ' + xhr.status + ' ' + xhr.statusText));
+            result.text('FPP could not run the command (' + xhr.status + ' ' + xhr.statusText
+                + '). Check that FPPD is running, and restart it once if the plugin was just installed.');
         });
+}
+
+function flightmatrixAwait(wantRunning, tries) {
+    var result = $('#flightmatrixControlResult');
+    $.getJSON('api/plugin/fpp-FlightMatrix/status').always(function (d) {
+        var known = d && typeof d.running === 'boolean';
+        if (known && (wantRunning ? d.reporting : !d.running)) {
+            result.text((wantRunning ? 'Running.' : 'Stopped.')
+                + (wantRunning && d.last_error ? ' ' + d.last_error : ''));
+        } else if (tries > 0) {
+            setTimeout(function () { flightmatrixAwait(wantRunning, tries - 1); }, 2000);
+        } else {
+            result.text((known && d.last_error) || 'No answer yet. See the FlightMatrix log in File Manager > Logs.');
+        }
+    });
 }
 </script>

@@ -8,6 +8,8 @@ ReadSettingFromFile() does rather than assuming they are always present.
 
 from __future__ import annotations
 
+import json
+import math
 import os
 from pathlib import Path
 
@@ -15,11 +17,16 @@ PLUGIN_NAME = "fpp-FlightMatrix"
 
 KM_PER_MILE = 1.609344
 
+# Kept out of FPP's plugin settings file, which FPP serves to anyone on the network.
+# api.php has the same list.
+CREDENTIALS = ("OpenSkyClientId", "OpenSkyClientSecret", "AeroApiKey")
+
 DEFAULTS = {
     "ZipCode": "",
     "Country": "us",
-    "Latitude": "41.089",
-    "Longitude": "-112.064",
+    # Blank until the user says where they are. Nothing is looked up before that.
+    "Latitude": "",
+    "Longitude": "",
     # Distances are entered and displayed in Units; km is the internal canonical
     # unit because that is what the geometry and OpenSky both work in.
     "Units": "mi",
@@ -69,24 +76,61 @@ def log_dir() -> Path:
     return Path(os.environ.get("LOGDIR", str(media_dir() / "logs")))
 
 
-def plugin_data_dir() -> Path:
-    d = media_dir() / "plugindata"
-    d.mkdir(parents=True, exist_ok=True)
+def give_to_fpp(path: Path) -> None:
+    """The daemon is root but FPP's web pages are not, and both use these files."""
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        owner = media_dir().stat()
+        os.chown(path, owner.st_uid, owner.st_gid)
+
+
+def data_dir() -> Path:
+    d = media_dir() / "plugindata" / PLUGIN_NAME
+    if not d.is_dir():
+        d.mkdir(parents=True, exist_ok=True)
+        give_to_fpp(d)
     return d
 
 
 def cache_dir() -> Path:
-    d = plugin_data_dir() / "fpp-FlightMatrix-cache"
-    d.mkdir(parents=True, exist_ok=True)
+    d = data_dir() / "cache"
+    if not d.is_dir():
+        d.mkdir(parents=True, exist_ok=True)
+        give_to_fpp(d)
     return d
 
 
 def state_file() -> Path:
-    return plugin_data_dir() / "fpp-FlightMatrix-state.json"
+    return data_dir() / "state.json"
 
 
 def pid_file() -> Path:
-    return plugin_data_dir() / "fpp-FlightMatrix.pid"
+    return data_dir() / "daemon.pid"
+
+
+def credentials_file() -> Path:
+    return data_dir() / "credentials.json"
+
+
+def load_credentials() -> dict[str, str]:
+    try:
+        saved = json.loads(credentials_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(saved, dict):
+        return {}
+    return {k: v for k, v in saved.items() if k in CREDENTIALS and isinstance(v, str) and v}
+
+
+def save_credentials(values: dict[str, str]) -> None:
+    path = credentials_file()
+    tmp = path.with_suffix(".tmp")
+    tmp.unlink(missing_ok=True)
+    # Private from the moment it exists, not after the fact.
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w",
+                   encoding="utf-8") as handle:
+        json.dump(values, handle)
+    give_to_fpp(tmp)
+    os.replace(tmp, path)
 
 
 def settings_file() -> Path:
@@ -110,11 +154,15 @@ class Settings:
     def load(cls, path: Path | None = None) -> "Settings":
         values = dict(DEFAULTS)
         present: set[str] = set()
-        path = path or settings_file()
+        if path is None:
+            path = settings_file()
+            credentials = load_credentials()
+        else:
+            credentials = {}
         try:
             raw = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
-            return cls(values, present)
+            raw = ""
 
         for line in raw.splitlines():
             if "=" not in line or line.lstrip().startswith("#"):
@@ -126,6 +174,8 @@ class Settings:
             # Match ReadSettingFromFile(): trim whitespace and surrounding quotes.
             values[key] = value.strip().strip('"')
             present.add(key)
+        values.update(credentials)
+        present.update(credentials)
         return cls(values, present)
 
     def str(self, key: str, default: str = "") -> str:
@@ -164,6 +214,10 @@ class Settings:
         """
         value = self.str("OverlayModel").strip()
         return DEFAULTS["OverlayModel"] if value in ("", "-- none --") else value
+
+    def has_location(self) -> bool:
+        lat, lon = self.float("Latitude", math.nan), self.float("Longitude", math.nan)
+        return -90 <= lat <= 90 and -180 <= lon <= 180
 
     # -- units ------------------------------------------------------------
 

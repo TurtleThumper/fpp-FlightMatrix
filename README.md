@@ -4,8 +4,8 @@ Live ADS-B flight display for an FPP matrix. Polls OpenSky for aircraft overhead
 enriches with FlightAware AeroAPI, and renders to a Pixel Overlay Model.
 
 **Deployed and running** on a PocketBeagle (Kulp PocketScroller 2.0 cape, a 3x3 wall of
-P5 64x32 HUB75 panels, 192x96) on FPP 10.0. The auto-created `LED Panels` overlay model is the
-wall. It ran on a single panel with FPP 9.5.3 before that.
+P5 64x32 HUB75 panels, 192x96) on FPP 10.6. Needs FPP 10.0 or later. The auto-created `LED Panels` overlay model is the
+wall.
 
 Something not working? See **[HELP.md](HELP.md)** for known problems and fixes.
 
@@ -40,10 +40,9 @@ frame; this is one memcpy.
 Nothing here restarts `fppd` or touches channel data directly. Set the model state back to
 Disabled and sequences take the panel straight back.
 
-> The daemon runs as **root** (the control script launches it under `sudo`). fppd creates
-> the shared-memory buffer as root, so an external writer has to be root too or `os.open()`
-> gets EACCES. The web UI launches the control script as the non-root `fpp` user, which is
-> why the sudo hop is there. FPP images give `fpp` passwordless sudo.
+> The daemon runs as **root**. fppd creates the shared-memory buffer as root, so an external writer
+> has to be root too or `os.open()` gets EACCES. The Setup page starts it through the plugin's FPP
+> commands, which fppd runs as root.
 
 ## Layout at 64x32
 
@@ -78,7 +77,7 @@ altitude first, then the route.
 | 1x1 P10 | 32x16 | headline plus one scrolling line | none |
 
 With AeroAPI on, listed flights are looked up too, one a second after the main flight. Each new
-one costs a query, so a wall with a list spends more than a single panel. They share the same
+one is a query, so a wall with a list uses more than a single panel. They share the same
 cache and daily cap; once the cap is hit, only flights already cached show a route.
 
 ### Airline logos
@@ -141,23 +140,17 @@ most.
 
 ## Install
 
-### Locally
+In FPP, open **Content Setup > Plugin Manager**, find FlightMatrix and press **Install**. Until it is
+listed there, paste this address into the box at the top of that page:
 
-```bash
-cd /home/fpp/media/plugins
-git clone https://github.com/TurtleThumper/fpp-FlightMatrix.git
-./fpp-FlightMatrix/scripts/fpp_install.sh
+```
+https://raw.githubusercontent.com/TurtleThumper/fpp-FlightMatrix/refs/heads/main/pluginInfo.json
 ```
 
-Then restart `fppd` once, so it picks up `commands/descriptions.json` and the
-FlightMatrix Start / FlightMatrix Stop commands become available to playlists.
+FPP installs the only dependency, `python3-requests`. The renderer is stdlib-only on purpose.
 
-Only dependency is `python3-requests`. The renderer is stdlib-only on purpose.
-
-### FPP Plugin
-
-Search for this json file in the top of the FPP Plugin Page. 
-https://github.com/TurtleThumper/fpp-FlightMatrix/blob/main/pluginInfo.json
+Uninstalling removes the settings, API keys and saved flights as well, so looking flights up again
+uses new AeroAPI queries. **Reinstall** keeps them on FPP 10.4 and later.
 
 ## Setup
 
@@ -186,9 +179,9 @@ fields auto-save when they lose focus.
    small planes, private jets and flight schools still show when there is no airline around.
    Off by default.
 5. **OpenSky.** Since 2026-03-18 basic auth is gone; it is OAuth2 client credentials now.
-   Create an API client on your OpenSky account page and paste the client id and secret.
+   Create an API client on your OpenSky account page and save the client id and secret.
    Blank falls back to anonymous access (~400 credits/day), which will not sustain a
-   continuous display. Leave the poll interval at 30s or higher (see Cost control).
+   continuous display. Leave the poll interval at 30s or higher (see Lookup limits).
 6. **Active hours (optional).** Pick a local start and end time to only poll during waking
    hours. Outside the window it makes no API calls and the panel shows OFF HOURS. Leave the
    start on "Always on" to poll around the clock. Overnight windows (e.g. 6 AM to 2 AM) work.
@@ -203,8 +196,8 @@ fields auto-save when they lose focus.
 ## Verify
 
 ```bash
-# geometry, with labelled corner markers and fake flight data (writes the panel; needs root)
-sudo scripts/flightmatrixctl.sh test
+# geometry, with labelled corner markers and fake flight data (stops flights; run as root)
+scripts/flightmatrixctl.sh test
 
 # OpenSky credentials and a live bounding-box query
 python3 -m flightmatrix.auth
@@ -217,7 +210,7 @@ python3 -m flightmatrix.render --dump /tmp/frame.png
 python3 -m flightmatrix.render --dump /tmp/scrolled.png --seconds 3
 python3 -m flightmatrix.render --dump /tmp/wall.png --width 320 --height 192
 
-# offline test suite, 151 tests, no network and no FPP
+# offline test suite, 161 tests, no network and no FPP
 python3 -m unittest discover -s tests -t .
 ```
 
@@ -227,9 +220,10 @@ refreshes every 10 seconds; it shows the pixels FPP is really sending, so sequen
 pattern appear there too. You can also read back exactly what is on the panel with
 `GET /api/overlays/model/LED%20Panels/data`.
 
-## Cost control
+## Lookup limits
 
-AeroAPI bills per query, so the module is built around not calling it:
+AeroAPI needs your own FlightAware account, which may charge you for lookups, so the module is built
+around not calling it:
 
 - results cached on disk per callsign, default 30 day TTL, because a flight number keeps
   much the same schedule from one day to the next
@@ -241,14 +235,14 @@ AeroAPI bills per query, so the module is built around not calling it:
 - misses cached for 24 hours so an unroutable callsign is not retried all afternoon
 - a hard daily cap. Once hit, lookups stop until midnight and cached callsigns keep working.
   The cap being hit is deliberately never cached as an answer.
+- saved flights are deleted once they pass the TTL, or all at once with **Clear Flight Cache**
 - the cache is bounded by `AeroApiMaxEntries` (default 10000), dropping the oldest past that.
   10000 flights is a few MB and more than a single airport sees, so it rarely evicts anything;
   it is just a backstop against unbounded growth.
 
-**The TTL is the real lever for spend.** A longer `AeroApiCacheDays` means a given flight
-number is reused for that long instead of re-looked-up, so recurring traffic (which is most
-of it near an airport) costs one query and then nothing for the TTL window. The deployed
-PocketBeagle runs TTL 365 days, cap 250/day. Real cost has been ~$0.005 per unique flight.
+**The TTL is the real lever.** A longer `AeroApiCacheDays` means a given flight number is reused for
+that long instead of looked up again, so recurring traffic, which is most of it near an airport, takes
+one query and then nothing for the TTL window.
 
 Watch **Status > FlightMatrix - Status** for queries used today.
 
@@ -293,9 +287,13 @@ Stored in `/home/fpp/media/config/plugin.fpp-FlightMatrix`:
 | `ClockFormat` | `12` (7:40 PM) or `24` (19:40) for the clock idle mode (default `12`) |
 | `PollIntervalSec` | OpenSky poll cadence; floored at 30 (see below) |
 | `ActiveStart`, `ActiveEnd` | local `HH:MM` window to poll within; empty = always on |
-| `OpenSkyClientId`, `OpenSkyClientSecret` | OAuth2 client credentials |
-| `AeroApiEnabled`, `AeroApiKey`, `AeroApiDailyCap`, `AeroApiCacheDays`, `AeroApiMaxEntries` | AeroAPI (see cost control) |
+| `AeroApiEnabled`, `AeroApiDailyCap`, `AeroApiCacheDays`, `AeroApiMaxEntries` | AeroAPI (see Lookup limits) |
 | `AutoStart` | start the daemon when fppd starts |
+
+FPP lets anyone on the network read that file, so the API keys are not in it. They are in
+`/home/fpp/media/plugindata/fpp-FlightMatrix/credentials.json`, readable only by FPP itself, along with
+the flight cache and the daemon's state. The Setup page can replace or remove a key but never shows
+one. Keys saved by versions before 1.4.0 are moved there on update.
 
 ## Layout of the repo
 
@@ -304,15 +302,19 @@ pluginInfo.json           FPP plugin manifest
 menu.inc                  status / content / help menu entries
 content.php               settings page (auto-saving fields + zip lookup + controls)
 status.php                runtime status from the daemon's state file, plus the panel preview
-api.php                   /api/plugin/fpp-FlightMatrix/{status,start,stop,restart,test,geocode/:code}
+api.php                   /api/plugin/fpp-FlightMatrix/{status,credentials,geocode,clearcache}
 about.php                 help page
 HELP.md                   known problems and fixes
-commands/                 FlightMatrix Start / Stop, for playlists and schedules
-scripts/flightmatrixctl.sh  the one place that starts, stops and pokes the daemon (sudo-launches it)
-scripts/fpp_install.sh    dependencies, directories, restart flag
+commands/                 FlightMatrix Start / Stop / Restart / Test Pattern, also used by the Setup page
+callbacks.sh              lets FPP load the commands without an fppd restart
+scripts/flightmatrixctl.sh  the one place that starts, stops and tests the daemon
+scripts/fpp_install.sh    moves files from older versions, restarts a running daemon
 scripts/postStart.sh      autostart with fppd, if enabled in settings
+scripts/fpp_uninstall.sh  removes everything, unless FPP says it is a reinstall
 scripts/preStop.sh        release the overlay model before fppd goes down
 flightmatrix/settings.py    reads FPP's plugin settings file; unit + radius conversion
+flightmatrix/migrate.py     moves keys and files left by versions before 1.4.0
+flightmatrix/turn.py        lets one thing draw on the panel at a time
 flightmatrix/geocode.py     postal code -> lat/lon (zippopotam.us)
 flightmatrix/auth.py        OpenSky OAuth2 tokens
 flightmatrix/opensky.py     state vectors; swap this module for a dump1090 feed later
@@ -327,14 +329,13 @@ flightmatrix/airports.csv   airport positions, from OurAirports (public domain)
 flightmatrix/font.py        the bitmap fonts and bearing arrows
 flightmatrix/render.py      frame composition, stdlib only
 flightmatrix/output.py      the shared-memory writer
-flightmatrix/daemon.py      the loop; writes its own pid file
-tests/                    offline tests (151)
+flightmatrix/daemon.py      the loop
+tests/                    offline tests (161)
 ```
 
 ## FPP compatibility notes
 
-Learned deploying against 9.5.3, coded defensively for both old and new builds, and running on
-10.0:
+Learned on 9.5.3 and 10.x. The plugin now supports FPP 10.0 and later:
 
 - **Saving the LED Panels page restarts fppd by exec-ing itself.** The pid does not change and
   `preStop.sh` / `postStart.sh` do not run, but the overlay comes back disabled and an existing
@@ -343,6 +344,8 @@ Learned deploying against 9.5.3, coded defensively for both old and new builds, 
   first and falls back to PUT.
 - **The model endpoint can briefly return JSON `null`** right after startup. `model_info()`
   retries rather than crashing on `None`.
+- **fppd waits for a plugin's commands and hooks to finish.** So the control script only hands work
+  over and returns; a lock keeps an outgoing and an incoming daemon from drawing at once.
 - **Plugin `api.php` files are all `require_once`d into one process.** Two files declaring the
   same function name is a fatal that takes down the *entire* FPP API, not just the plugin.
   The install script therefore keeps backups **outside** the plugins directory
@@ -359,9 +362,6 @@ Learned deploying against 9.5.3, coded defensively for both old and new builds, 
   aircraft for 30 seconds without a report to ride that out.
 - GA aircraft usually have no filed route, so their route line shows origin airport or
   registration country even with AeroAPI on. Raise the altitude floor to favor airliners.
-- The daemon needs root (for the shm buffer) and passwordless sudo for the web user. Both
-  hold on stock FPP images; a hardened image that removes fpp's sudo would need the daemon
-  run some other way.
 
 ## Later
 

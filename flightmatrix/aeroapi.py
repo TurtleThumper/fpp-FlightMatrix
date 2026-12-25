@@ -1,6 +1,6 @@
 """FlightAware AeroAPI enrichment: airline, route, aircraft type.
 
-AeroAPI bills per query, so this module is built around not calling it. One query
+Lookups are limited, so this module is built around not calling it. One query
 returns about two weeks of legs for a flight number. All of them are cached on
 disk with a long TTL, legs.py picks the right one for each sighting, and only a
 sighting that none of them explains is asked about again. Misses are cached too, so
@@ -21,7 +21,7 @@ from pathlib import Path
 import requests
 
 from .legs import Leg, choose
-from .opensky import Aircraft
+from .opensky import Aircraft, describe_error
 
 AEROAPI_URL = "https://aeroapi.flightaware.com/aeroapi/flights/{ident}"
 
@@ -137,10 +137,20 @@ class AeroAPI:
             except OSError:
                 pass
 
+    def purge_expired(self) -> None:
+        """Delete saved flights past their time, so they are not kept forever."""
+        cutoff = time.time() - self.cache_ttl
+        for path in self.cache_dir.glob("*.json"):
+            try:
+                if path != self._counter_file and path.stat().st_mtime < cutoff:
+                    path.unlink()
+            except OSError:
+                pass
+
     # -- lookup ------------------------------------------------------------
 
     def cached(self, ac: Aircraft) -> FlightInfo:
-        """What is already known about a flight. Never makes a (paid) request."""
+        """What is already known about a flight. Never makes a request."""
         callsign = ac.callsign.strip().upper()
         saved = self._read_cache(callsign) if callsign else None
         if saved is None:
@@ -186,14 +196,14 @@ class AeroAPI:
                 resp.raise_for_status()
                 legs = self._parse(resp.json().get("flights") or [])
         except requests.RequestException as exc:
-            log.warning("AeroAPI lookup for %s failed: %s", callsign, exc)
+            log.warning("AeroAPI lookup failed: %s", describe_error(exc))
             # Do not cache a transport failure as a miss.
             return self.cached(ac)
 
         self._write_cache(callsign, legs)
         info = self.cached(ac)
         if legs and not info.found:
-            log.info("None of the %d flights listed for %s matches where it is", len(legs), callsign)
+            log.debug("None of the %d flights listed for %s matches where it is", len(legs), callsign)
         return info
 
     @staticmethod
