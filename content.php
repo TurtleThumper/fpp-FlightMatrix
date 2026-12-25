@@ -158,6 +158,18 @@ function flightmatrixMaskField(id) {
 }
 </script>
 
+<div id="flightmatrixSanta" class="settings">
+<fieldset>
+<legend>Santa Tracker</legend>
+<p><?php PrintSettingCheckbox("Show Santa instead of flights", "SantaTracker", 0, 0, "1", "0", "fpp-FlightMatrix", "", "0"); ?><br />
+   On Christmas Eve, follow Santa with NORAD Tracks Santa data: where he is, his next stop, how far
+   away he is and gifts delivered. The rest of the time, flights show as usual, so this can be left
+   on. Takes effect within about 10 seconds, no Restart needed. Ignores active hours.</p>
+</fieldset>
+</div>
+
+<br />
+
 <div id="flightmatrixData" class="settings">
 <fieldset>
 <legend>OpenSky (positions)</legend>

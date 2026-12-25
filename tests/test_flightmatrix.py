@@ -5,7 +5,9 @@ Run from the plugin root:  python3 -m unittest discover -s tests
 
 from __future__ import annotations
 
+import calendar
 import hashlib
+import json
 import os
 import pathlib
 import tempfile
@@ -27,6 +29,7 @@ from flightmatrix.logos import LOGO_DIR, Logo, Logos, _fit, _over_black, decode_
 from flightmatrix.opensky import (Aircraft, OpenSky, OpenSkyRateLimited, bearing_deg,
                                   bounding_box, haversine_km)
 from flightmatrix.render import Renderer, airline_code, compass, format_altitude, plan_layout, scroll_offset
+from flightmatrix.santa import Santa, SantaTracker, portrait
 from flightmatrix.selector import Selector, SelectorConfig
 from flightmatrix.settings import Settings
 
@@ -1143,6 +1146,146 @@ class TestLogoOnTheWall(unittest.TestCase):
         fm.selector.current = sample("N355TH")
         fm._pick_logo()
         self.assertEqual((fm.logo, fm.pending_logo), (None, ""))
+
+
+class TestSanta(unittest.TestCase):
+    """Against a cut-down copy of the format NORAD served on 2026-12-24."""
+
+    NOW = calendar.timegm((2026, 12, 25, 4, 0, 0))
+    ALWAYS = "0000-01-01T00:00:00Z/9999-12-31T24:00:00Z"
+    FLIGHT = "2026-12-24T11:00:00Z/2026-12-25T10:14:15Z"
+
+    def files(self):
+        leg = "2026-12-25T03:58:15Z/2026-12-25T04:01:15Z"
+        # On the equator, moving east from longitude 0 at 500 m/s.
+        samples = [n for t in range(0, 601, 6) for n in (t, 6378137.0, t * 500.0, 0.0, 0, 500, 0)]
+        return {
+            "Santa.js": "addRootCZMLData(" + json.dumps([
+                {"id": "document", "version": "1.0"},
+                {"id": "document", "document": [
+                    {"interval": "0000-01-01T00:00:00Z/2026-12-25T03:44:00Z", "string": "old.js"},
+                    {"interval": "2026-12-25T03:44:00Z/9999-12-31T24:00:00Z", "string": "now.js"},
+                ]}]) + ");",
+            "old.js": 'addCZMLData([{"id": "Santa", "name": "Santa"}]);',
+            "now.js": "addCZMLData(" + json.dumps([
+                {"id": "Santa", "position": {"epoch": "2026-12-25T03:58:20.2798953161109Z",
+                                             "cartesianVelocity": samples}},
+                {"id": "route",
+                 "status": [{"interval": self.FLIGHT, "string": "flying"}],
+                 "presents": [{"interval": self.FLIGHT, "epoch": "2026-12-24T11:00:00Z",
+                               "number": [0, 0, 83655, 8365500000]}],
+                 "previous": [{"interval": leg, "string": "Montr\u00e9al, Quebec, Canada"}],
+                 "next": [{"interval": leg, "string": "Radisson, Quebec, Canada"}],
+                 "remainingTime": [{"interval": leg, "epoch": "2026-12-25T03:58:15Z",
+                                    "number": [0, 180, 180, 0]}]}]) + ");"}
+
+    def tracker(self, files=None):
+        self.served = files = self.files() if files is None else files
+        self.calls = calls = []
+
+        class Session:
+            def get(self, url, timeout=None):
+                name = url.rsplit("/", 1)[1]
+                calls.append(name)
+                if name not in files:
+                    raise requests.ConnectionError("down")
+
+                class Reply:
+                    content = files[name].encode()
+
+                    def raise_for_status(self):
+                        pass
+                return Reply()
+        return SantaTracker(0.0, 0.0, session=Session())
+
+    def test_reads_the_route(self):
+        santa = self.tracker().locate(self.NOW)
+        self.assertEqual(santa.last_stop, "Montreal, Quebec, Canada")
+        self.assertEqual(santa.next_stop, "Radisson, Quebec, Canada")
+        self.assertAlmostEqual(santa.seconds_to_next, 75)
+        self.assertEqual(santa.gifts, 6120000000)
+        self.assertAlmostEqual(santa.distance_km, 49.9, delta=0.5)
+        self.assertAlmostEqual(santa.bearing_deg, 90, delta=0.1)
+        self.assertAlmostEqual(santa.speed_kmh, 1800, delta=5)
+
+    def test_downloads_each_piece_once(self):
+        tracker = self.tracker()
+        for second in range(50):
+            tracker.locate(self.NOW + second)
+        self.assertEqual(self.calls, ["Santa.js", "now.js"])
+
+    def test_no_santa_before_or_after_the_flight(self):
+        self.assertIsNone(self.tracker().locate(self.NOW - 86400))
+        self.assertIsNone(self.tracker().locate(self.NOW + 86400))
+
+    def test_keeps_going_when_norad_stops_answering(self):
+        tracker = self.tracker()
+        tracker.locate(self.NOW)
+        self.served.clear()
+        tracker._index_at = 0
+        self.assertIsNotNone(tracker.locate(self.NOW + 5))
+        # And does not hammer the server while it is down.
+        before = len(self.calls)
+        tracker.locate(self.NOW + 6)
+        self.assertEqual(len(self.calls), before)
+
+    def test_nonsense_means_no_santa(self):
+        good = self.files()
+        for name in ("Santa.js", "now.js"):
+            for bad in ("", "<html>", "f();", "f({});", 'f([{"id": "route", "status": 5}]);',
+                        good[name].replace("now.js", "../../etc/passwd").replace("epoch", "x")):
+                files = dict(good, **{name: bad})
+                self.assertIsNone(self.tracker(files).locate(self.NOW), (name, bad[:40]))
+
+    def test_every_wall_shows_him(self):
+        santa = self.tracker().locate(self.NOW)
+        for w, h in WALLS:
+            with self.subTest(size=(w, h)):
+                r = Renderer(w, h)
+                self.assertEqual(len(r.render_santa(santa, now=3.0)), w * h * 3)
+                self.assertNotEqual(r.render_santa(santa, now=3.0), r.render_idle("blank", now=3.0))
+
+    def test_portrait_is_the_size_asked_for(self):
+        for size in (28, 40, 59):
+            self.assertEqual(len(portrait(size)), size * size * 3)
+
+    def test_he_overrides_flights_and_hands_back(self):
+        fm = FlightMatrix(Settings({"SantaTracker": "1", "IdleMode": "release"}))
+        states, frames = [], []
+
+        class Output:
+            def enable(self):
+                pass
+
+            def push(self, frame):
+                frames.append(frame)
+        fm.write_state = lambda ac=None: states.append(fm.santa)
+        fm.output, fm.renderer = Output(), Renderer(192, 96)
+        fm.santa_tracker = self.tracker()
+        fm.selector.current = sample("DAL503")
+        fm.track_santa(self.NOW)
+        fm.draw(self.NOW, off_hours=True)
+        self.assertEqual(frames[-1], Renderer(192, 96).render_santa(fm.santa, self.NOW))
+        fm.santa_enabled = False
+        fm.track_santa(self.NOW)
+        fm.draw(self.NOW)
+        self.assertEqual(frames[-1], Renderer(192, 96).render_flight(
+            fm.selector.current, fm.info, self.NOW))
+        self.assertEqual([s is None for s in states], [False, True])
+
+    def test_numbers_hold_still_between_updates(self):
+        fm = FlightMatrix(Settings({"SantaTracker": "1"}))
+        fm.write_state = lambda ac=None: None
+        fm.santa_tracker = self.tracker()
+        fm.track_santa(self.NOW)
+        first = fm.santa
+        fm.track_santa(self.NOW + 0.1)
+        self.assertIs(fm.santa, first)
+        fm.track_santa(self.NOW + 0.3)
+        self.assertGreater(fm.santa.gifts, first.gifts)
+
+    def test_off_unless_asked_for(self):
+        self.assertFalse(FlightMatrix(Settings({})).santa_enabled)
 
 
 if __name__ == "__main__":

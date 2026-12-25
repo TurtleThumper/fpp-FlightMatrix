@@ -19,6 +19,7 @@ from functools import lru_cache
 
 from .aeroapi import FlightInfo
 from .font import ARROWS, FONT_LARGE, FONT_SMALL, BitmapFont
+from .santa import Santa, portrait
 from .settings import KM_PER_MILE
 from .logos import Logo, LogoSpace
 from .opensky import Aircraft
@@ -346,6 +347,7 @@ class Renderer:
         # The idle clock and test pattern have no list, so they use the whole wall.
         scale = self.layout.main.scale
         self._whole = Block(0, 0, width // scale, height // scale, scale)
+        self._portrait: bytes | None = None
         self._last_ops: list | None = None
         self._last_frame = b""
 
@@ -419,6 +421,67 @@ class Renderer:
         if self.layout.listing and others:
             self._draw_list(View(ops, self.layout.listing), others[:self.layout.rows], now)
         return self._paint(ops)
+
+    def render_santa(self, santa: Santa, now: float | None = None) -> bytes:
+        """The main block and list, telling Santa's story instead of a flight's."""
+        now = now if now is not None else time.time()
+        ops: list = []
+        v = View(ops, self.layout.main)
+        size = self.layout.logo_size
+        beside = (v.width * v.block.scale - size - LOGO_GAP) // v.block.scale if size else v.width
+        red = (255, 40, 40)
+
+        over = santa.last_stop.upper() or "ON HIS WAY"
+        coming = f"NEXT {santa.next_stop.upper()}" if santa.next_stop else "HO HO HO"
+        away = f"{self._distance(santa.distance_km)} AWAY"
+        v.scrolled(0, "SANTA", FONT_LARGE, red, now, window=beside)
+        if v.height < self._row(2) + FONT_SMALL.height:
+            v.scrolled(self._row(0), f"{over}  {coming}  {away}", FONT_SMALL, self.theme.text, now)
+        else:
+            v.scrolled(self._row(0), over, FONT_SMALL, self.theme.text, now, window=beside)
+            v.scrolled(self._row(1), coming, FONT_SMALL, (60, 220, 90), now, window=beside)
+            v.scrolled(self._row(2), away, FONT_SMALL, self.theme.text, now,
+                       window=max(0, v.width - 6))
+            v.blit(v.width - 5, self._row(2), ARROWS[compass(santa.bearing_deg)],
+                   self.theme.accent)
+            # Full overhead, empty on the far side of the world.
+            self._bar(v, 1.0 - santa.distance_km / 20015.0)
+        if size:
+            if self._portrait is None:
+                self._portrait = portrait(size)
+            ops.append(("image", v.width * v.block.scale - size, 0, size, size, self._portrait))
+
+        if self.layout.listing:
+            self._draw_santa_facts(View(ops, self.layout.listing), santa, now)
+        return self._paint(ops)
+
+    def _draw_santa_facts(self, v: View, santa: Santa, now: float) -> None:
+        facts = []
+        if santa.gifts is not None:
+            facts.append(("GIFTS", f"{santa.gifts:,}"))
+        if santa.seconds_to_next is not None:
+            minutes, seconds = divmod(int(santa.seconds_to_next), 60)
+            facts.append(("NEXT STOP IN", f"{minutes}:{seconds:02d}"))
+        if santa.speed_kmh:
+            speed = santa.speed_kmh if self.units == "km" else santa.speed_kmh / KM_PER_MILE
+            # Rounded, or the last digits flicker too fast to read.
+            facts.append(("SPEED", f"{round(speed, -2):,.0f} {'KM/H' if self.units == 'km' else 'MPH'}"))
+        facts.append(("DATA", "NORAD TRACKS SANTA"))
+
+        left = 0
+        if v.block.x > 0:
+            v.rect(0, 0, 1, v.height, self.theme.dim)
+            left = 3
+        rows = facts[:self.layout.rows]
+        y = max(0, (v.height - (len(rows) * LIST_PITCH - 2)) // 2)
+        for label, value in rows:
+            value_w = FONT_SMALL.text_width(value)
+            if left + FONT_SMALL.text_width(label) + 3 + value_w <= v.width:
+                v.text(left, y, label, FONT_SMALL, self.theme.accent)
+                v.text(v.width - value_w, y, value, FONT_SMALL, self.theme.text)
+            else:
+                v.scrolled(y, f"{label} {value}", FONT_SMALL, self.theme.text, now, x=left)
+            y += LIST_PITCH
 
     def _pick_logo(self, ac: Aircraft, info: FlightInfo,
                    logo: Logo | None) -> tuple[int, int, bytes | None]:
@@ -512,14 +575,16 @@ class Renderer:
             y += LIST_PITCH
 
     def _proximity_bar(self, v: View, ac: Aircraft) -> None:
+        # Full bar directly overhead, empty at the edge of the search radius.
+        self._bar(v, 1.0 - ac.distance_km / self.radius_km)
+
+    def _bar(self, v: View, fraction: float) -> None:
         y = v.height - 2
         if y <= self._row(2) + 5:
             return  # not enough room on a short panel
 
         v.rect(0, y, v.width, 1, self.theme.dim)
-        # Full bar directly overhead, empty at the edge of the search radius.
-        fraction = max(0.0, min(1.0, 1.0 - ac.distance_km / self.radius_km))
-        filled = int(v.width * fraction)
+        filled = int(v.width * max(0.0, min(1.0, fraction)))
         if filled:
             v.rect(0, y, filled, 2, self.theme.accent)
 

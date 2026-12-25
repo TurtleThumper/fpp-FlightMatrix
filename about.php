@@ -43,6 +43,10 @@ With AeroAPI on, listed flights are looked up as well, within the same cache and
 <p>Walls with spare width, such as 3 wide by 3 tall, show the main flight's airline logo.
 Logos are the trademarks of their airlines and are used only to identify flights.</p>
 
+<h3>Santa Tracker</h3>
+<p>Tick <b>Show Santa instead of flights</b> on Setup to follow Santa on Christmas Eve using NORAD
+Tracks Santa data. Flights show as usual the rest of the year. Not affiliated with NORAD.</p>
+
 <h3>Panel preview</h3>
 <p><b>FlightMatrix - Status</b> shows the panel as FPP is driving it, refreshed every 10 seconds.</p>
 

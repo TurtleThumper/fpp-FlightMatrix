@@ -37,6 +37,8 @@ DEFAULTS = {
     "AccentColor": "#FFAA00",
     "TextColor": "#FFFFFF",
     "ShowLogos": "1",
+    # Show Santa instead of flights whenever NORAD has him in the air.
+    "SantaTracker": "0",
     "IdleMode": "blank",
     "ClockFormat": "12",
     "OpenSkyClientId": "",

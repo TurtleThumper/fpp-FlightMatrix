@@ -93,7 +93,21 @@ and are not covered by this repo's license**; see `logos/README.md`. Logos too d
 Logos that are mostly a name (SkyWest, jetBlue) get a wider space than symbols, so they stay
 readable.
 
-### Setting up the wall
+## Santa Tracker
+
+Tick **Show Santa instead of flights** on the Setup page and, on Christmas Eve, the wall follows
+Santa: where he was last seen, his next stop and countdown, how far away he is and in which
+direction, his speed, and the gifts delivered. It takes effect within about 10 seconds.
+
+He only takes over while NORAD has him in the air. The rest of the year flights show as usual, so
+the box can stay ticked. While he is showing, no OpenSky or AeroAPI calls are made, and active hours
+are ignored.
+
+The data comes from the route behind the [NORAD Tracks Santa](https://www.noradsanta.org) map. That
+is not a published API, so NORAD may change it from one year to the next; if it cannot be read, the
+wall simply keeps showing flights. This plugin is not affiliated with NORAD.
+
+## Setting up the wall
 
 **The wall is set up in FPP, not here.** Under Input/Output Setup > Channel Outputs > LED
 Panels, choose the panel size and how many wide and tall, then restart FPPD. The Setup page
@@ -195,7 +209,7 @@ python3 -m flightmatrix.render --dump /tmp/frame.png
 python3 -m flightmatrix.render --dump /tmp/scrolled.png --seconds 3
 python3 -m flightmatrix.render --dump /tmp/wall.png --width 320 --height 192
 
-# offline test suite, 123 tests, no network and no FPP
+# offline test suite, 133 tests, no network and no FPP
 python3 -m unittest discover -s tests -t .
 ```
 
@@ -259,6 +273,7 @@ Stored in `/home/fpp/media/config/plugin.fpp-FlightMatrix`:
 | `Brightness` | output brightness 1-100% (default 100); dims everything FlightMatrix draws |
 | `AccentColor`, `TextColor` | hex colors |
 | `ShowLogos` | `1` shows airline logos on walls with room (default), `0` turns them off |
+| `SantaTracker` | `1` shows Santa instead of flights while NORAD tracks him; default `0` |
 | `IdleMode` | `blank`, `clock`, or `release` when nothing is in range |
 | `ClockFormat` | `12` (7:40 PM) or `24` (19:40) for the clock idle mode (default `12`) |
 | `PollIntervalSec` | OpenSky poll cadence; floored at 30 (see below) |
@@ -290,11 +305,12 @@ flightmatrix/selector.py    which aircraft to show, with hysteresis
 flightmatrix/aeroapi.py     AeroAPI with disk cache and daily cap
 flightmatrix/logos.py       airline logos: stdlib PNG reader, shrink, cache
 logos/                      the logo files, by ICAO airline code; not under this license
+flightmatrix/santa.py       Santa's position from the NORAD Tracks Santa route
 flightmatrix/font.py        the bitmap fonts and bearing arrows
 flightmatrix/render.py      frame composition, stdlib only
 flightmatrix/output.py      the shared-memory writer
 flightmatrix/daemon.py      the loop; writes its own pid file
-tests/                    offline tests (123)
+tests/                    offline tests (133)
 ```
 
 ## FPP compatibility notes

@@ -23,6 +23,7 @@ from .logos import Logo, Logos
 from .opensky import Aircraft, OpenSky, OpenSkyRateLimited
 from .output import OverlayError, OverlayOutput
 from .render import Renderer, Theme, airline_code
+from .santa import Santa, SantaTracker
 from .selector import Selector, SelectorConfig
 from .settings import KM_PER_MILE, Settings, cache_dir, log_dir, pid_file, state_file
 
@@ -30,6 +31,9 @@ log = logging.getLogger("flightmatrix")
 
 # How often to check that fppd has not restarted underneath us.
 FPPD_CHECK_SEC = 10
+# How often Santa's numbers move. The gift count changes every frame otherwise,
+# and each change is a full redraw.
+SANTA_UPDATE_SEC = 0.25
 # Gap between lookups for listed flights, and how slow one can be before the rest
 # wait for the next poll. Each lookup holds up drawing, so they are spread out.
 LIST_LOOKUP_SEC = 1.0
@@ -93,6 +97,11 @@ class FlightMatrix:
         self.logos = Logos(cache_dir(), enabled=cfg.bool("ShowLogos", True))
         self.logo: Logo | None = None
         self.pending_logo = ""  # airline code still to prepare
+        self.santa_tracker = SantaTracker(cfg.float("Latitude"), cfg.float("Longitude"),
+                                          session=self.session)
+        self.santa_enabled = cfg.bool("SantaTracker")
+        self.santa: Santa | None = None
+        self._santa_at = 0.0
         self.last_poll: float = 0.0
         self.last_error: str = ""
         self.overlay_enabled = False
@@ -124,7 +133,13 @@ class FlightMatrix:
             "aero_daily_cap": self.aero.daily_cap,
             "last_error": self.last_error,
         }
-        if ac is not None:
+        if self.santa is not None:
+            units = self.cfg.units()
+            value = (self.santa.distance_km if units == "km"
+                     else self.santa.distance_km / KM_PER_MILE)
+            state["flight"] = f"Santa, last seen over {self.santa.last_stop or 'the North Pole'}"
+            state["distance"] = f"{value:,.0f} {units}"
+        elif ac is not None:
             # Match the panel headline (ICAO callsign form, e.g. "SKW 3004")
             # rather than the raw IATA-airline + callsign ("OO SKW3004").
             state["flight"] = (self.renderer._headline(ac, self.info)
@@ -254,6 +269,17 @@ class FlightMatrix:
             log.warning("Could not reattach to the overlay model, will retry: %s", exc)
             self.last_error = f"Waiting for FPP: {exc}"
 
+    def track_santa(self, now: float) -> None:
+        if self.santa_enabled and 0 <= now - self._santa_at < SANTA_UPDATE_SEC:
+            return
+        self._santa_at = now
+        was = self.santa is not None
+        self.santa = self.santa_tracker.locate(now) if self.santa_enabled else None
+        if was != (self.santa is not None):
+            log.info("Santa is %s", "in the air, showing him instead of flights"
+                     if self.santa else "not being shown, back to flights")
+            self.write_state(self.selector.current)
+
     def run(self) -> int:
         signal.signal(signal.SIGTERM, self.stop)
         signal.signal(signal.SIGINT, self.stop)
@@ -284,7 +310,13 @@ class FlightMatrix:
             while self.running:
                 now = time.time()
                 active = self._within_active_hours(now)
-                if active and now >= next_poll:
+                self.track_santa(now)
+                if self.santa is not None:
+                    # Flights are hidden, so do not spend OpenSky or AeroAPI on them.
+                    if now >= next_poll:
+                        self.write_state()
+                        next_poll = now + self.poll_interval
+                elif active and now >= next_poll:
                     self.poll()
                     # After a 429, wait out the backoff window before polling
                     # again; otherwise the normal interval.
@@ -293,7 +325,7 @@ class FlightMatrix:
                     else:
                         next_poll = now + self.poll_interval
 
-                if self.pending_lookups and time.monotonic() - last_lookup >= LIST_LOOKUP_SEC:
+                if self.santa is None and self.pending_lookups and time.monotonic() - last_lookup >= LIST_LOOKUP_SEC:
                     self.look_up_next()
                     last_lookup = time.monotonic()
                 elif self.pending_logo:
@@ -302,6 +334,8 @@ class FlightMatrix:
                 if now >= next_check or next_check - now > FPPD_CHECK_SEC:
                     # The second test covers the clock being set back.
                     self.reattach_if_stale()
+                    # Read live, so the Santa checkbox works without a Restart.
+                    self.santa_enabled = Settings.load().bool("SantaTracker")
                     next_check = time.time() + FPPD_CHECK_SEC
 
                 if self.attached:
@@ -326,9 +360,9 @@ class FlightMatrix:
         # Outside the configured active hours, behave as if nothing is overhead
         # (we deliberately are not polling) so the panel idles instead of showing
         # a stale aircraft.
-        current = None if off_hours else self.selector.current
+        current = None if off_hours or self.santa else self.selector.current
 
-        if current is None and self.idle_mode == "release":
+        if current is None and self.santa is None and self.idle_mode == "release":
             # Give the panel back so sequences can use it while nothing is overhead.
             if self.overlay_enabled:
                 self.output.clear()
@@ -340,7 +374,9 @@ class FlightMatrix:
             self.output.enable()
             self.overlay_enabled = True
 
-        if current is None:
+        if self.santa is not None:
+            frame = self.renderer.render_santa(self.santa, now)
+        elif current is None:
             # Distinguish "genuinely nothing overhead" from off-hours, a wrong
             # clock or OpenSky rate-limiting us - all would look like empty sky.
             if off_hours:

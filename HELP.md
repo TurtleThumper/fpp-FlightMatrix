@@ -20,6 +20,7 @@ The log is `plugin-fpp-FlightMatrix.log`, in FPP's File Manager under Logs.
 | Panels in the wrong order or upside down | [Panels in the wrong place](#panels-in-the-wrong-place) |
 | `CHECK CLOCK`, `OPENSKY LIMIT`, `OFF HOURS`, `NO TRAFFIC` | [Messages on the panel](#messages-on-the-panel) |
 | Flights without a route | [Missing routes](#missing-routes) |
+| Santa is not showing | [Santa Tracker](#santa-tracker) |
 | No airline logo | [Missing logos](#missing-logos) |
 | "FPPOS upgraded, plugins must be reinstalled" | [After an FPP OS upgrade](#after-an-fpp-os-upgrade) |
 
@@ -113,6 +114,14 @@ These appear when the idle mode is set to show a clock.
 - Private aircraft have no airline, and some airlines are not in the collection.
 - The first time an airline appears, its logo can take a second to show.
 - Check that **Show airline logos** is ticked on the Setup page, then press **Restart**.
+
+### Santa Tracker
+
+- Tick **Show Santa instead of flights** on the Setup page and allow about 10 seconds.
+- He only shows while NORAD has him flying. In 2026 that was 4:00 AM on December 24 to 3:14 AM on
+  December 25, US Mountain time.
+- NORAD's data is not a published API and may change. If the log says "Could not update Santa's
+  route" year after year, please open an issue.
 
 ### No flights at all
 
