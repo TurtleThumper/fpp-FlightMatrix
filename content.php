@@ -129,6 +129,25 @@ $unitLabel = $currentUnits === "km" ? "kilometers" : "miles";
 
 <br />
 
+<script type="text/javascript">
+// Mask a credential field and add a Show/Hide button. Done here rather than with
+// FPP's PrintSettingPasswordSaved so the browser can be told not to autofill:
+// these fields save on change, so an autofilled login would overwrite the key.
+function flightmatrixMaskField(id) {
+    var field = $('#' + id);
+    field.attr({ type: 'password', autocomplete: 'new-password' });
+    $('<input type="button" class="buttons" value="Show">')
+        .attr({ id: id + 'ShowHide', 'aria-controls': id })
+        .on('click', function () {
+            var hidden = field.attr('type') === 'password';
+            field.attr('type', hidden ? 'text' : 'password');
+            $(this).val(hidden ? 'Hide' : 'Show');
+        })
+        .insertAfter(field)
+        .before(' ');
+}
+</script>
+
 <div id="flightmatrixData" class="settings">
 <fieldset>
 <legend>OpenSky (positions)</legend>
@@ -138,6 +157,7 @@ $unitLabel = $currentUnits === "km" ? "kilometers" : "miles";
    per day and will not sustain a continuous display.</p>
 <p>Client ID: <?php PrintSettingTextSaved("OpenSkyClientId", 0, 0, 129, 145, "fpp-FlightMatrix", ""); ?></p>
 <p>Client secret: <?php PrintSettingTextSaved("OpenSkyClientSecret", 0, 0, 129, 145, "fpp-FlightMatrix", ""); ?></p>
+<script>flightmatrixMaskField('OpenSkyClientSecret');</script>
 <p>Poll interval (seconds): <?php PrintSettingTextSaved("PollIntervalSec", 0, 0, 5, 5, "fpp-FlightMatrix", "30"); ?><br />
    Do not go below 30 for a display that runs all day. OpenSky's authenticated budget is
    about 4000 requests/day, so polling faster than every ~22s exhausts it and the API starts
@@ -165,6 +185,7 @@ $unitLabel = $currentUnits === "km" ? "kilometers" : "miles";
    daily cap is enforced.</p>
 <p><?php PrintSettingCheckbox("Enable AeroAPI lookups", "AeroApiEnabled", 0, 0, "1", "0", "fpp-FlightMatrix", "", "0"); ?></p>
 <p>API key: <?php PrintSettingTextSaved("AeroApiKey", 0, 0, 129, 145, "fpp-FlightMatrix", ""); ?></p>
+<script>flightmatrixMaskField('AeroApiKey');</script>
 <p>Daily lookup rate: <?php PrintSettingSelect("AeroApiDailyCap", "AeroApiDailyCap", 0, 0, "250", $rateOptions, "fpp-FlightMatrix"); ?><br />
    How many new flights per day may be looked up. Once hit, lookups stop until midnight local
    time and cached callsigns keep working. Costs shown are worst case before caching.</p>
