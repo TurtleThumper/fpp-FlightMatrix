@@ -14,6 +14,7 @@ import re
 import struct
 import time
 import zlib
+from dataclasses import dataclass
 from pathlib import Path
 
 import requests
@@ -38,8 +39,11 @@ DARK_BELOW = 72
 BRIGHT_ABOVE = 110
 LIFT_TO = 125
 
-# Part of the cache file name. Change it when shrink() starts drawing differently.
-CACHE_VERSION = 1
+# How hard to sharpen wide logos, which are mostly lettering.
+SHARPEN = 0.5
+
+# Part of the cache file name. Change it when prepare() starts drawing differently.
+CACHE_VERSION = 2
 
 _CODE = re.compile(r"[A-Z]{3}")
 
@@ -166,8 +170,11 @@ def _lift(rgb) -> tuple[float, float, float]:
     return tuple(c + (255 - c) * mix for c in rgb)
 
 
-def shrink(width: int, height: int, pixels: list[tuple[int, int, int, int]], size: int) -> bytes:
-    """Trim, brighten if needed, and centre on a black size x size RGB square."""
+Pixel = tuple[float, float, float]
+
+
+def _over_black(width: int, pixels: list[tuple[int, int, int, int]]) -> list[list[Pixel]]:
+    """Trim the transparent edges, brighten if needed, and lay it over black."""
     solid = [i for i, p in enumerate(pixels) if p[3] > 40]
     if not solid:
         raise ValueError("logo is fully transparent")
@@ -178,34 +185,70 @@ def shrink(width: int, height: int, pixels: list[tuple[int, int, int, int]], siz
     lift = (lights[len(lights) // 2] < DARK_BELOW
             and lights[int(len(lights) * 0.9)] < BRIGHT_ABOVE)
 
-    # Premultiplied by alpha, which is the same as laying it over black.
+    # Logos use few colours, so work each one out once.
     flat = {}
+    for p in set(pixels):
+        rgb = _lift(p[:3]) if lift else p[:3]
+        flat[p] = tuple(c * p[3] / 255 for c in rgb)
+    return [[flat[p] for p in pixels[y * width + left:y * width + right]]
+            for y in range(top, bottom)]
 
-    def over_black(p) -> tuple[float, float, float]:
-        if p not in flat:
-            rgb = _lift(p[:3]) if lift else p[:3]
-            flat[p] = tuple(c * p[3] / 255 for c in rgb)
-        return flat[p]
 
-    w, h = right - left, bottom - top
-    scale = size / max(w, h)
+def _fit(rows: list[list[Pixel]], box_w: int, box_h: int, sharpen: float = 0.0) -> bytes:
+    """Scale to fit the box, against its right edge and centred top to bottom."""
+    w, h = len(rows[0]), len(rows)
+    scale = min(box_w / w, box_h / h)
     out_w, out_h = max(1, round(w * scale)), max(1, round(h * scale))
 
     columns = _weights(w, out_w)
-    narrow = []
-    for y in range(top, bottom):
-        row = [over_black(p) for p in pixels[y * width + left:y * width + right]]
-        narrow.append([tuple(sum(row[s][c] * k for s, k in col) for c in range(3))
-                       for col in columns])
+    narrow = [[tuple(sum(row[s][c] * k for s, k in col) for c in range(3)) for col in columns]
+              for row in rows]
+    small = [[tuple(sum(narrow[s][x][c] * k for s, k in line) for c in range(3))
+              for x in range(out_w)] for line in _weights(h, out_h)]
 
-    out = bytearray(size * size * 3)
-    x0, y0 = (size - out_w) // 2, (size - out_h) // 2
-    for y, line in enumerate(_weights(h, out_h)):
+    out = bytearray(box_w * box_h * 3)
+    x0, y0 = box_w - out_w, (box_h - out_h) // 2
+    black = (0.0, 0.0, 0.0)
+
+    def at(x: int, y: int) -> Pixel:
+        return small[y][x] if 0 <= x < out_w and 0 <= y < out_h else black
+
+    for y in range(out_h):
         for x in range(out_w):
-            i = ((y0 + y) * size + x0 + x) * 3
-            for c in range(3):
-                out[i + c] = min(255, round(sum(narrow[s][x][c] * k for s, k in line)))
+            rgb = small[y][x]
+            if sharpen:
+                # Push each pixel away from the average of its neighbours, which
+                # keeps thin lettering from blurring into a smudge.
+                near = (at(x - 1, y), at(x + 1, y), at(x, y - 1), at(x, y + 1))
+                rgb = tuple(v + sharpen * (v - sum(n[c] for n in near) / 4)
+                            for c, v in enumerate(rgb))
+            i = ((y0 + y) * box_w + x0 + x) * 3
+            out[i:i + 3] = bytes(max(0, min(255, round(v))) for v in rgb)
     return bytes(out)
+
+
+@dataclass(frozen=True)
+class LogoSpace:
+    """The room a wall has: a square for symbols, a wide box for names."""
+    size: int
+    wide_w: int
+    wide_h: int
+
+
+@dataclass(frozen=True)
+class Logo:
+    square: bytes
+    wide: bytes | None = None  # only when the logo is clearly bigger that way
+
+
+def prepare(data: bytes, space: LogoSpace) -> Logo:
+    width, _, pixels = decode_png(data)
+    rows = _over_black(width, pixels)
+    w, h = len(rows[0]), len(rows)
+    square = _fit(rows, space.size, space.size)
+    if min(space.wide_w / w, space.wide_h / h) < 1.25 * space.size / max(w, h):
+        return Logo(square)
+    return Logo(square, _fit(rows, space.wide_w, space.wide_h, SHARPEN))
 
 
 class Logos:
@@ -214,28 +257,31 @@ class Logos:
         self.dir = cache_dir / "logos"
         self.enabled = enabled
         self.session = session or requests.Session()
-        self._ready: dict[tuple[str, int], bytes] = {}
+        self._ready: dict[tuple[str, LogoSpace], Logo] = {}
         self._retry_at: dict[str, float] = {}
 
-    def _path(self, code: str, size: int) -> Path:
-        return self.dir / f"{code}-{size}-v{CACHE_VERSION}.rgb"
+    def _path(self, code: str, space: LogoSpace) -> Path:
+        return self.dir / (f"{code}-{space.size}-{space.wide_w}x{space.wide_h}"
+                           f"-v{CACHE_VERSION}.rgb")
 
-    def cached(self, code: str, size: int) -> bytes | None:
-        """The logo as size x size RGB if it is ready to draw. Never downloads."""
+    def cached(self, code: str, space: LogoSpace) -> Logo | None:
+        """The logo if it is ready to draw. Never downloads."""
         if not self.enabled or not _CODE.fullmatch(code or ""):
             return None
-        if (code, size) not in self._ready:
+        if (code, space) not in self._ready:
             try:
-                data = self._path(code, size).read_bytes()
+                data = self._path(code, space).read_bytes()
             except OSError:
                 return None
-            if len(data) != size * size * 3:
+            # The square, then the wide version if there is one.
+            square, wide = space.size ** 2 * 3, space.wide_w * space.wide_h * 3
+            if len(data) not in (square, square + wide):
                 return None
-            self._ready[code, size] = data
-        return self._ready[code, size]
+            self._ready[code, space] = Logo(data[:square], data[square:] or None)
+        return self._ready[code, space]
 
-    def needs_fetch(self, code: str, size: int) -> bool:
-        if not self.enabled or not _CODE.fullmatch(code or "") or self.cached(code, size):
+    def needs_fetch(self, code: str, space: LogoSpace) -> bool:
+        if not self.enabled or not _CODE.fullmatch(code or "") or self.cached(code, space):
             return False
         if time.monotonic() < self._retry_at.get(code, 0.0):
             return False
@@ -244,7 +290,7 @@ class Logos:
         except OSError:
             return True
 
-    def fetch(self, code: str, size: int) -> bytes | None:
+    def fetch(self, code: str, space: LogoSpace) -> Logo | None:
         """Download and prepare one logo. Failing only means no logo."""
         self._retry_at[code] = time.monotonic() + RETRY_SEC
         try:
@@ -257,18 +303,21 @@ class Logos:
             resp.raise_for_status()
             if len(resp.content) > MAX_FILE_BYTES:
                 raise ValueError("file is too big")
-            data = shrink(*decode_png(resp.content), size)
+            logo = prepare(resp.content, space)
         except (requests.RequestException, OSError, ValueError) as exc:
             log.warning("Could not get the logo for %s: %s", code, exc)
             return None
 
-        self._ready[code, size] = data
+        self._ready[code, space] = logo
         try:
-            path = self._path(code, size)
+            path = self._path(code, space)
             tmp = path.with_suffix(".tmp")
-            tmp.write_bytes(data)
+            tmp.write_bytes(logo.square + (logo.wide or b""))
+            # Drop versions made for another wall size or by an older plugin.
+            for old in self.dir.glob(f"{code}-*.rgb"):
+                old.unlink()
             tmp.replace(path)
         except OSError as exc:
             log.warning("Could not save the logo for %s: %s", code, exc)
         log.info("Got the logo for %s", code)
-        return data
+        return logo

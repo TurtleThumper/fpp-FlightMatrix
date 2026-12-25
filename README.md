@@ -91,6 +91,8 @@ Logos are matched on the airline code in the callsign, so they need no AeroAPI k
 lookups. They are the airlines' trademarks and are not part of this repo or its license: each FPP
 downloads a logo from [Jxck-S/airline-logos](https://github.com/Jxck-S/airline-logos) the first
 time it sees that airline, then keeps it. Logos too dark to see on a black panel are brightened.
+Logos that are mostly a name (SkyWest, jetBlue) get a wider space than symbols, so they stay
+readable.
 
 ### Setting up the wall
 
@@ -194,7 +196,7 @@ python3 -m flightmatrix.render --dump /tmp/frame.png
 python3 -m flightmatrix.render --dump /tmp/scrolled.png --seconds 3
 python3 -m flightmatrix.render --dump /tmp/wall.png --width 320 --height 192
 
-# offline test suite, 120 tests, no network and no FPP
+# offline test suite, 122 tests, no network and no FPP
 python3 -m unittest discover -s tests -t .
 ```
 
@@ -292,7 +294,7 @@ flightmatrix/font.py        the bitmap fonts and bearing arrows
 flightmatrix/render.py      frame composition, stdlib only
 flightmatrix/output.py      the shared-memory writer
 flightmatrix/daemon.py      the loop; writes its own pid file
-tests/                    offline tests (120)
+tests/                    offline tests (122)
 ```
 
 ## FPP compatibility notes

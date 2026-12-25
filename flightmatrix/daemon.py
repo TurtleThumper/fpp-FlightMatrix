@@ -19,7 +19,7 @@ import requests
 
 from .aeroapi import AeroAPI, FlightInfo
 from .auth import OpenSkyAuth
-from .logos import Logos
+from .logos import Logo, Logos
 from .opensky import Aircraft, OpenSky, OpenSkyRateLimited
 from .output import OverlayError, OverlayOutput
 from .render import Renderer, Theme, airline_code
@@ -91,7 +91,7 @@ class FlightMatrix:
         self.others: list[tuple[Aircraft, FlightInfo]] = []
         self.pending_lookups: list[str] = []
         self.logos = Logos(cache_dir(), enabled=cfg.bool("ShowLogos", True), session=self.session)
-        self.logo: bytes | None = None
+        self.logo: Logo | None = None
         self.pending_logo = ""  # airline code still to download
         self.last_poll: float = 0.0
         self.last_error: str = ""
@@ -190,17 +190,17 @@ class FlightMatrix:
     def _pick_logo(self) -> None:
         """Use the main flight's logo if we have it, otherwise queue a download."""
         self.logo, self.pending_logo = None, ""
-        size = self.renderer.layout.logo_size if self.renderer else 0
-        if not size or self.selector.current is None:
+        space = self.renderer.layout.logo_space if self.renderer else None
+        if space is None or self.selector.current is None:
             return
         code = airline_code(self.selector.current.callsign)
-        self.logo = self.logos.cached(code, size)
-        if self.logos.needs_fetch(code, size):
+        self.logo = self.logos.cached(code, space)
+        if self.logos.needs_fetch(code, space):
             self.pending_logo = code
 
     def fetch_logo(self) -> None:
         code, self.pending_logo = self.pending_logo, ""
-        self.logo = self.logos.fetch(code, self.renderer.layout.logo_size)
+        self.logo = self.logos.fetch(code, self.renderer.layout.logo_space)
 
     def _list_others(self) -> None:
         # Show what is cached now and queue the rest. The main flight has already

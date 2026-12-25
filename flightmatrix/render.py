@@ -20,6 +20,7 @@ from functools import lru_cache
 from .aeroapi import FlightInfo
 from .font import ARROWS, FONT_LARGE, FONT_SMALL, BitmapFont
 from .settings import KM_PER_MILE
+from .logos import Logo, LogoSpace
 from .opensky import Aircraft
 
 # Gap between the end of a scrolling string and the start of its repeat.
@@ -117,10 +118,10 @@ class Canvas:
             cx += advance
         return cx
 
-    def image(self, x: int, y: int, size: int, rgb: bytes) -> None:
-        """Copy in a square RGB image, which must fit on the canvas."""
-        line = size * 3
-        for row in range(size):
+    def image(self, x: int, y: int, width: int, height: int, rgb: bytes) -> None:
+        """Copy in an RGB image, which must fit on the canvas."""
+        line = width * 3
+        for row in range(height):
             i = ((y + row) * self.width + x) * 3
             self.buf[i:i + line] = rgb[row * line:(row + 1) * line]
 
@@ -208,11 +209,23 @@ class Layout:
         size = min(spare, 20 * self.main.scale)
         return size if size >= LOGO_MIN and self.main.height >= BASE_H else 0
 
+    @property
+    def logo_space(self) -> LogoSpace | None:
+        """Room for a logo, or None. Names get a wide, short box beside only the
+        headline and route, so the longer type and altitude row keeps its width."""
+        if not self.logo_size:
+            return None
+        scale = self.main.scale
+        wide = (self.main.width - LOGO_WIDE_TEXT_W) * scale - LOGO_GAP
+        return LogoSpace(self.logo_size, wide, 14 * scale)
+
 
 # The main flight is designed on this grid and enlarged in whole steps.
 BASE_W, BASE_H = 64, 32
 # Logos smaller than this are unreadable. The gap keeps text off them.
 LOGO_MIN, LOGO_GAP = 24, 4
+# Columns left for the headline and route beside a wide logo.
+LOGO_WIDE_TEXT_W = 52
 # List rows are 5px text plus a 2px gap.
 LIST_PITCH = 7
 LIST_MIN_ROWS = 2
@@ -394,27 +407,40 @@ class Renderer:
 
     def render_flight(self, ac: Aircraft, info: FlightInfo, now: float | None = None,
                       others: Sequence[tuple[Aircraft, FlightInfo]] = (),
-                      logo: bytes | None = None) -> bytes:
-        """logo is layout.logo_size squared RGB, or None to leave the space black."""
+                      logo: Logo | None = None) -> bytes:
+        """logo must be made for layout.logo_space. None leaves the space black."""
         now = now if now is not None else time.time()
         ops: list = []
-        size = self.layout.logo_size
-        if not size or logo is None or len(logo) != size * size * 3:
-            size = 0
-        self._draw_main(View(ops, self.layout.main), ac, info, now, size)
-        if size:
-            main = self.layout.main
-            ops.append(("image", main.x + main.width * main.scale - size, main.y, size, logo))
+        main = self.layout.main
+        w, h, rgb = self._pick_logo(ac, info, logo)
+        self._draw_main(View(ops, main), ac, info, now, w, h)
+        if rgb:
+            ops.append(("image", main.x + main.width * main.scale - w, main.y, w, h, rgb))
         if self.layout.listing and others:
             self._draw_list(View(ops, self.layout.listing), others[:self.layout.rows], now)
         return self._paint(ops)
 
+    def _pick_logo(self, ac: Aircraft, info: FlightInfo,
+                   logo: Logo | None) -> tuple[int, int, bytes | None]:
+        """(width, height, pixels) of the version to draw, zeros for none."""
+        space = self.layout.logo_space
+        if logo is None or space is None:
+            return 0, 0, None
+        if (logo.wide and len(logo.wide) == space.wide_w * space.wide_h * 3
+                and FONT_LARGE.fits(self._headline(ac, info), LOGO_WIDE_TEXT_W)
+                and FONT_SMALL.fits(self._route(ac, info), LOGO_WIDE_TEXT_W)):
+            return space.wide_w, space.wide_h, logo.wide
+        if len(logo.square) == space.size ** 2 * 3:
+            return space.size, space.size, logo.square
+        return 0, 0, None
+
     def _draw_main(self, v: View, ac: Aircraft, info: FlightInfo, now: float,
-                   logo_size: int = 0) -> None:
+                   logo_w: int = 0, logo_h: int = 0) -> None:
         # Rows beside the logo end short of it.
         beside = v.width
-        if logo_size:
-            beside = (v.width * v.block.scale - logo_size - LOGO_GAP) // v.block.scale
+        if logo_w:
+            beside = (v.width * v.block.scale - logo_w - LOGO_GAP) // v.block.scale
+        detail = beside if logo_h > self._row(1) * v.block.scale else v.width
         v.scrolled(0, self._headline(ac, info), FONT_LARGE, self.theme.accent, now, window=beside)
 
         if v.height < self._row(2) + FONT_SMALL.height:
@@ -425,7 +451,7 @@ class Renderer:
         v.scrolled(self._row(0), self._route(ac, info), FONT_SMALL, self.theme.text, now,
                    window=beside)
         v.scrolled(self._row(1), self._detail(ac, info), FONT_SMALL, self.theme.text, now,
-                   window=beside)
+                   window=detail)
 
         # The stats row keeps the right-hand 6px clear for the bearing arrow, so
         # it gets a narrower scroll window than the rows above it.
