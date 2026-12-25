@@ -45,7 +45,8 @@ Logos are the trademarks of their airlines and are used only to identify flights
 
 <h3>Santa Tracker</h3>
 <p>Tick <b>Show Santa instead of flights</b> on Setup to follow Santa on Christmas Eve using NORAD
-Tracks Santa data. Flights show as usual the rest of the year. Not affiliated with NORAD.</p>
+Tracks Santa data. Flights show as usual the rest of the year. <b>Play the Santa demo</b>
+shows a recording of his 2026 flight on any day. Not affiliated with NORAD.</p>
 
 <h3>Panel preview</h3>
 <p><b>FlightMatrix - Status</b> shows the panel as FPP is driving it, refreshed every 10 seconds.</p>

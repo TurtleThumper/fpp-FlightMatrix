@@ -165,6 +165,9 @@ function flightmatrixMaskField(id) {
    On Christmas Eve, follow Santa with NORAD Tracks Santa data: where he is, his next stop, how far
    away he is and gifts delivered. The rest of the time, flights show as usual, so this can be left
    on. Takes effect within about 10 seconds, no Restart needed. Ignores active hours.</p>
+<p><?php PrintSettingCheckbox("Play the Santa demo", "SantaDemo", 0, 0, "1", "0", "fpp-FlightMatrix", "", "0"); ?><br />
+   Repeats about 8 minutes recorded from his 2026 flight, on any day of the year. Flights stay hidden
+   until this is unticked. On Christmas Eve the real Santa takes over if the box above is ticked.</p>
 </fieldset>
 </div>
 

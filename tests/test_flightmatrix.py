@@ -29,7 +29,7 @@ from flightmatrix.logos import LOGO_DIR, Logo, Logos, _fit, _over_black, decode_
 from flightmatrix.opensky import (Aircraft, OpenSky, OpenSkyRateLimited, bearing_deg,
                                   bounding_box, haversine_km)
 from flightmatrix.render import Renderer, airline_code, compass, format_altitude, plan_layout, scroll_offset
-from flightmatrix.santa import Santa, SantaTracker, portrait
+from flightmatrix.santa import Santa, SantaDemo, SantaTracker, portrait
 from flightmatrix.selector import Selector, SelectorConfig
 from flightmatrix.settings import Settings
 
@@ -1285,7 +1285,32 @@ class TestSanta(unittest.TestCase):
         self.assertGreater(fm.santa.gifts, first.gifts)
 
     def test_off_unless_asked_for(self):
-        self.assertFalse(FlightMatrix(Settings({})).santa_enabled)
+        fm = FlightMatrix(Settings({}))
+        self.assertFalse(fm.santa_enabled or fm.demo_enabled)
+
+    def test_demo_plays_all_the_way_through_and_repeats(self):
+        demo = SantaDemo(40.0, -112.0)
+        july = calendar.timegm((2027, 7, 4, 12, 0, 0))
+        shots = [demo.locate(july + t) for t in range(465)]
+        self.assertTrue(all(s and s.demo and s.next_stop and s.gifts and s.speed_kmh for s in shots))
+        self.assertEqual(list(dict.fromkeys(s.last_stop.split(",")[0] for s in shots)),
+                         ["Ottawa", "Albany", "Lakewood", "Niagara Falls", "Toronto"])
+        self.assertEqual(demo.locate(july + 465), shots[0])
+
+    def test_demo_without_its_file_shows_nothing(self):
+        self.assertIsNone(SantaDemo(0, 0, path=pathlib.Path("missing.json")).locate(self.NOW))
+
+    def test_real_santa_beats_the_demo_and_unticking_stops_it(self):
+        fm = FlightMatrix(Settings({"SantaTracker": "1", "SantaDemo": "1"}))
+        fm.write_state = lambda ac=None: None
+        fm.santa_tracker = self.tracker()
+        fm.track_santa(self.NOW)
+        self.assertFalse(fm.santa.demo)
+        fm.track_santa(self.NOW + 86400)
+        self.assertTrue(fm.santa.demo)
+        fm.demo_enabled = False
+        fm.track_santa(self.NOW + 86401)
+        self.assertIsNone(fm.santa)
 
 
 if __name__ == "__main__":

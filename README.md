@@ -103,6 +103,10 @@ He only takes over while NORAD has him in the air. The rest of the year flights 
 the box can stay ticked. While he is showing, no OpenSky or AeroAPI calls are made, and active hours
 are ignored.
 
+**Demo:** tick **Play the Santa demo** to see it on any other day. It repeats 7 minutes 45 seconds
+of his real 2026 flight, from Ottawa to Toronto, with distances worked out from your location. Untick
+it to go back to flights. The bottom row says `DEMO` while it plays.
+
 The data comes from the route behind the [NORAD Tracks Santa](https://www.noradsanta.org) map. That
 is not a published API, so NORAD may change it from one year to the next; if it cannot be read, the
 wall simply keeps showing flights. This plugin is not affiliated with NORAD.
@@ -209,7 +213,7 @@ python3 -m flightmatrix.render --dump /tmp/frame.png
 python3 -m flightmatrix.render --dump /tmp/scrolled.png --seconds 3
 python3 -m flightmatrix.render --dump /tmp/wall.png --width 320 --height 192
 
-# offline test suite, 133 tests, no network and no FPP
+# offline test suite, 136 tests, no network and no FPP
 python3 -m unittest discover -s tests -t .
 ```
 
@@ -274,6 +278,7 @@ Stored in `/home/fpp/media/config/plugin.fpp-FlightMatrix`:
 | `AccentColor`, `TextColor` | hex colors |
 | `ShowLogos` | `1` shows airline logos on walls with room (default), `0` turns them off |
 | `SantaTracker` | `1` shows Santa instead of flights while NORAD tracks him; default `0` |
+| `SantaDemo` | `1` repeats a recorded piece of his flight on any day; default `0` |
 | `IdleMode` | `blank`, `clock`, or `release` when nothing is in range |
 | `ClockFormat` | `12` (7:40 PM) or `24` (19:40) for the clock idle mode (default `12`) |
 | `PollIntervalSec` | OpenSky poll cadence; floored at 30 (see below) |
@@ -306,11 +311,12 @@ flightmatrix/aeroapi.py     AeroAPI with disk cache and daily cap
 flightmatrix/logos.py       airline logos: stdlib PNG reader, shrink, cache
 logos/                      the logo files, by ICAO airline code; not under this license
 flightmatrix/santa.py       Santa's position from the NORAD Tracks Santa route
+flightmatrix/santa_demo.json  the recording the Santa demo plays
 flightmatrix/font.py        the bitmap fonts and bearing arrows
 flightmatrix/render.py      frame composition, stdlib only
 flightmatrix/output.py      the shared-memory writer
 flightmatrix/daemon.py      the loop; writes its own pid file
-tests/                    offline tests (133)
+tests/                    offline tests (136)
 ```
 
 ## FPP compatibility notes

@@ -23,7 +23,7 @@ from .logos import Logo, Logos
 from .opensky import Aircraft, OpenSky, OpenSkyRateLimited
 from .output import OverlayError, OverlayOutput
 from .render import Renderer, Theme, airline_code
-from .santa import Santa, SantaTracker
+from .santa import Santa, SantaDemo, SantaTracker
 from .selector import Selector, SelectorConfig
 from .settings import KM_PER_MILE, Settings, cache_dir, log_dir, pid_file, state_file
 
@@ -100,6 +100,8 @@ class FlightMatrix:
         self.santa_tracker = SantaTracker(cfg.float("Latitude"), cfg.float("Longitude"),
                                           session=self.session)
         self.santa_enabled = cfg.bool("SantaTracker")
+        self.santa_demo = SantaDemo(cfg.float("Latitude"), cfg.float("Longitude"))
+        self.demo_enabled = cfg.bool("SantaDemo")
         self.santa: Santa | None = None
         self._santa_at = 0.0
         self.last_poll: float = 0.0
@@ -137,7 +139,8 @@ class FlightMatrix:
             units = self.cfg.units()
             value = (self.santa.distance_km if units == "km"
                      else self.santa.distance_km / KM_PER_MILE)
-            state["flight"] = f"Santa, last seen over {self.santa.last_stop or 'the North Pole'}"
+            who = "Santa demo" if self.santa.demo else "Santa"
+            state["flight"] = f"{who}, last seen over {self.santa.last_stop or 'the North Pole'}"
             state["distance"] = f"{value:,.0f} {units}"
         elif ac is not None:
             # Match the panel headline (ICAO callsign form, e.g. "SKW 3004")
@@ -270,13 +273,22 @@ class FlightMatrix:
             self.last_error = f"Waiting for FPP: {exc}"
 
     def track_santa(self, now: float) -> None:
-        if self.santa_enabled and 0 <= now - self._santa_at < SANTA_UPDATE_SEC:
+        if self.santa is not None and self.santa.demo and not self.demo_enabled:
+            self.santa = None
+            self.write_state(self.selector.current)
+        if (self.santa_enabled or self.demo_enabled) and 0 <= now - self._santa_at < SANTA_UPDATE_SEC:
             return
         self._santa_at = now
         was = self.santa is not None
         self.santa = self.santa_tracker.locate(now) if self.santa_enabled else None
+        if self.santa is None and self.demo_enabled:
+            # The real one always comes first.
+            self.santa = self.santa_demo.locate(now)
+        else:
+            self.santa_demo.rewind()
         if was != (self.santa is not None):
-            log.info("Santa is %s", "in the air, showing him instead of flights"
+            log.info("Santa is %s", "being shown instead of flights"
+                     + (" (demo)" if self.santa.demo else "")
                      if self.santa else "not being shown, back to flights")
             self.write_state(self.selector.current)
 
@@ -334,8 +346,10 @@ class FlightMatrix:
                 if now >= next_check or next_check - now > FPPD_CHECK_SEC:
                     # The second test covers the clock being set back.
                     self.reattach_if_stale()
-                    # Read live, so the Santa checkbox works without a Restart.
-                    self.santa_enabled = Settings.load().bool("SantaTracker")
+                    # Read live, so the Santa checkboxes work without a Restart.
+                    live = Settings.load()
+                    self.santa_enabled = live.bool("SantaTracker")
+                    self.demo_enabled = live.bool("SantaDemo")
                     next_check = time.time() + FPPD_CHECK_SEC
 
                 if self.attached:

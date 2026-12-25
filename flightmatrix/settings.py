@@ -39,6 +39,8 @@ DEFAULTS = {
     "ShowLogos": "1",
     # Show Santa instead of flights whenever NORAD has him in the air.
     "SantaTracker": "0",
+    # Replay a recorded piece of his flight, on any day.
+    "SantaDemo": "0",
     "IdleMode": "blank",
     "ClockFormat": "12",
     "OpenSkyClientId": "",

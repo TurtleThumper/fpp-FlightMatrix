@@ -120,6 +120,8 @@ These appear when the idle mode is set to show a clock.
 - Tick **Show Santa instead of flights** on the Setup page and allow about 10 seconds.
 - He only shows while NORAD has him flying. In 2026 that was 4:00 AM on December 24 to 3:14 AM on
   December 25, US Mountain time.
+- To see it on any other day, tick **Play the Santa demo**. If flights never come back, check that
+  the demo is unticked.
 - NORAD's data is not a published API and may change. If the log says "Could not update Santa's
   route" year after year, please open an issue.
 

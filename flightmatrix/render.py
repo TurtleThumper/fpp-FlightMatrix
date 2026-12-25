@@ -466,7 +466,7 @@ class Renderer:
             speed = santa.speed_kmh if self.units == "km" else santa.speed_kmh / KM_PER_MILE
             # Rounded, or the last digits flicker too fast to read.
             facts.append(("SPEED", f"{round(speed, -2):,.0f} {'KM/H' if self.units == 'km' else 'MPH'}"))
-        facts.append(("DATA", "NORAD TRACKS SANTA"))
+        facts.append(("DEMO" if santa.demo else "DATA", "NORAD TRACKS SANTA"))
 
         left = 0
         if v.block.x > 0:

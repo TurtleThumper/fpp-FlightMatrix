@@ -20,10 +20,13 @@ import unicodedata
 from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 
 import requests
 
 from .opensky import bearing_deg, haversine_km
+
+DEMO_FILE = Path(__file__).with_name("santa_demo.json")
 
 ROUTE_URL = "https://route.noradsanta.org/"
 INDEX_REFRESH_SEC = 1800
@@ -44,6 +47,7 @@ class Santa:
     distance_km: float
     bearing_deg: float
     speed_kmh: float
+    demo: bool = False
 
 
 def _unwrap(text: str) -> list[dict]:
@@ -129,15 +133,18 @@ class SantaTracker:
         if not _PIECE.fullmatch(piece):
             raise ValueError(f"unexpected route piece {piece!r}")
 
-        packets = {p.get("id"): p for p in self._get(piece)}
+        self._load(self._get(piece))
+        self._piece = piece
+        log.info("Loaded NORAD route piece %s", piece)
+
+    def _load(self, pieces: list[dict]) -> None:
+        packets = {p.get("id"): p for p in pieces}
         position = packets.get("Santa", {}).get("position", {})
         step = 7 if "cartesianVelocity" in position else 4
         samples = position.get("cartesianVelocity") or position.get("cartesian") or []
         self._start = _epoch(position["epoch"]) if samples else 0.0
         self._step, self._positions, self._times = step, samples, samples[0::step]
         self._route = packets.get("route", {})
-        self._piece = piece
-        log.info("Loaded NORAD route piece %s", piece)
 
     def _earth_position(self, now: float) -> tuple[float, float, float] | None:
         at = now - self._start
@@ -162,6 +169,9 @@ class SantaTracker:
                 # Keep what we have: each piece runs on past its own 15 minutes.
                 self._retry_at = now + RETRY_SEC
                 log.warning("Could not update Santa's route: %s", exc)
+        return self._answer(now)
+
+    def _answer(self, now: float) -> Santa | None:
         try:
             return self._work_out(now)
         except (ValueError, KeyError, TypeError, IndexError, AttributeError,
@@ -190,6 +200,38 @@ class SantaTracker:
             distance_km=haversine_km(self.latitude, self.longitude, latitude, longitude),
             bearing_deg=bearing_deg(self.latitude, self.longitude, latitude, longitude),
             speed_kmh=math.dist(here, before) / 5 * 3.6 if before else 0.0)
+
+
+class SantaDemo(SantaTracker):
+    """A recorded few minutes of a real flight, repeating, for any day of the year."""
+
+    def __init__(self, latitude: float, longitude: float, path: Path = DEMO_FILE):
+        super().__init__(latitude, longitude)
+        self._path = path
+        self._from = 0.0
+        self._length = 0.0
+        self._began: float | None = None
+
+    def locate(self, now: float) -> Santa | None:
+        if not self._length:
+            try:
+                recording = json.loads(self._path.read_text(encoding="utf-8"))
+                self._load(recording["packets"])
+                self._from = _epoch(recording["start"])
+                self._length = _epoch(recording["end"]) - self._from
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                log.warning("Could not load the Santa demo: %s", exc)
+                return None
+        if self._began is None:
+            self._began = now
+        santa = self._answer(self._from + (now - self._began) % self._length)
+        if santa is not None:
+            santa.demo = True
+        return santa
+
+    def rewind(self) -> None:
+        """Start from the beginning next time."""
+        self._began = None
 
 
 # A 20x20 portrait for the space an airline logo would take.
