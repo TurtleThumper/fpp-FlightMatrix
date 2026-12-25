@@ -190,22 +190,37 @@ BASE_W, BASE_H = 64, 32
 # List rows are 5px text plus a 2px gap.
 LIST_PITCH = 7
 LIST_MIN_ROWS = 2
+# Logical width at which a list row has room for a route.
+LIST_ROUTE_W = 120
 
 
 def _plan_list(x: int, y: int, w: int, h: int, max_scale: int) -> tuple[Block, int] | None:
-    """The biggest text that still fits a useful list in this many pixels."""
-    for scale in range(max_scale, 0, -1):
-        block = Block(x, y, w // scale, h // scale, scale)
-        rows = block.height // LIST_PITCH
-        if rows >= LIST_MIN_ROWS and block.width >= BASE_W:
-            return block, rows
+    """The biggest text that still fits a useful list in this many pixels.
+
+    Smaller text with routes beats bigger text without them."""
+    for min_width in (LIST_ROUTE_W, BASE_W):
+        for scale in range(max_scale, 0, -1):
+            block = Block(x, y, w // scale, h // scale, scale)
+            rows = block.height // LIST_PITCH
+            if rows >= LIST_MIN_ROWS and block.width >= min_width:
+                return block, rows
     return None
 
 
 def plan_layout(width: int, height: int) -> Layout:
     """Bigger, then more: enlarge the main flight as far as the wall allows, then
-    give whatever is left below it, or to its right, to a list of other flights."""
+    give whatever is left below it, or to its right, to a list of other flights.
+
+    When the biggest size would leave no room for a list, a main flight at 3x or
+    more gives up one step for it. At 2x that would cost too much legibility."""
     scale = max(1, min(width // BASE_W, height // BASE_H))
+    layout = _plan_at(width, height, scale)
+    if layout.listing is None and scale >= 3:
+        layout = _plan_at(width, height, scale - 1)
+    return layout
+
+
+def _plan_at(width: int, height: int, scale: int) -> Layout:
     main_w, main_h = BASE_W * scale, BASE_H * scale
 
     below = _plan_list(0, main_h, width, height - main_h, scale)
@@ -381,7 +396,8 @@ class Renderer:
 
     def _draw_list(self, v: View, flights: Sequence[tuple[Aircraft, FlightInfo]],
                    now: float) -> None:
-        """One row per flight: callsign, route if there is room, distance, bearing."""
+        """One row per flight: callsign, route, altitude, distance, bearing. The
+        route and altitude are left out when the list is too narrow for them."""
         left = 0
         if v.block.x > 0:
             # Beside the main flight it needs a divider. Below it, the proximity
@@ -404,13 +420,24 @@ class Renderer:
         route_x = left + name_w + 2 * gap
         route_w = right - dist_w - 2 * gap - route_x
 
+        # Altitude goes between route and distance, once a route has its space.
+        altitudes = [format_altitude(ac.altitude_ft) for ac, _ in flights]
+        alt_w = max(FONT_SMALL.text_width(a) for a in altitudes)
+        alt_right = right - dist_w - 2 * gap
+        show_altitude = route_w >= FONT_SMALL.text_width("SLC > ATL") + 2 * gap + alt_w
+        if show_altitude:
+            route_w -= alt_w + 2 * gap
+
         y = max(0, (v.height - (self.layout.rows * LIST_PITCH - 2)) // 2)
-        for (ac, info), name, distance in zip(flights, names, distances):
+        for (ac, info), name, altitude, distance in zip(flights, names, altitudes, distances):
             v.scrolled(y, name, FONT_SMALL, self.theme.accent, now, window=name_w, x=left)
             if info.found and (info.origin or info.destination):
                 route = self._route(ac, info)
                 if FONT_SMALL.fits(route, route_w):
                     v.text(route_x, y, route, FONT_SMALL, self.theme.text)
+            if show_altitude:
+                v.text(alt_right - FONT_SMALL.text_width(altitude), y, altitude, FONT_SMALL,
+                       self.theme.text)
             v.text(right - FONT_SMALL.text_width(distance), y, distance, FONT_SMALL,
                    self.theme.text)
             if show_arrow:

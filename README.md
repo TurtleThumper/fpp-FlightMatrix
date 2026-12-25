@@ -12,8 +12,9 @@ location: Syracuse, UT
 Live ADS-B flight display for an FPP matrix. Polls OpenSky for aircraft overhead, optionally
 enriches with FlightAware AeroAPI, and renders to a Pixel Overlay Model.
 
-**Deployed and running** on a PocketBeagle (Kulp PocketScroller 2.0 cape, one P5 64x32 HUB75
-panel) on FPP 9.5.3. The auto-created `LED Panels` overlay model is the panel.
+**Deployed and running** on a PocketBeagle (Kulp PocketScroller 2.0 cape, a 3x3 wall of
+P5 64x32 HUB75 panels, 192x96) on FPP 10.0. The auto-created `LED Panels` overlay model is the
+wall. It ran on a single panel with FPP 9.5.3 before that.
 
 ## Why this is not a port of TheFlightWall
 
@@ -68,17 +69,19 @@ so the first characters are readable.
 
 Anything from one panel up to 5 wide x 6 tall, in P5 (64x32) or P10 (32x16). The text is
 enlarged in whole steps as far as the wall allows, then whatever space is left lists the next
-closest flights: callsign, route, distance and bearing.
+closest flights: callsign, route, altitude, distance and bearing. From 3x up, the main flight
+gives up one step of size when that is what it takes to fit the list. Narrow lists drop the
+altitude first, then the route.
 
 | Wall | Pixels | Main flight | Other flights |
 |---|---|---|---|
 | 1x1 P5 or 2x2 P10 | 64x32 | 1x, the layout above | none |
 | 2x2 P5 | 128x64 | 2x | none |
-| 3x3 P5 | 192x96 | 3x | none |
-| 3x4 P5 | 192x128 | 3x | 2 below |
-| 5x2 P5 | 320x64 | 2x | 4 to the right |
+| 3x3 P5 | 192x96 | 2x | 4 below, on the bottom panel row |
+| 3x4 P5 | 192x128 | 3x | 4 below |
+| 5x2 P5 | 320x64 | 2x | 9 to the right |
 | 5x6 P5 | 320x192 | 5x | 2 below |
-| 5x6 P10 | 160x96 | 2x | 2 below |
+| 5x6 P10 | 160x96 | 2x | 4 below |
 | 1x1 P10 | 32x16 | headline plus one scrolling line | none |
 
 The list never costs anything: a listed flight shows its route only when an earlier lookup
@@ -282,9 +285,10 @@ flightmatrix/daemon.py      the loop; writes its own pid file
 tests/                    offline tests (102)
 ```
 
-## FPP 9.5.x compatibility notes
+## FPP compatibility notes
 
-Learned deploying against 9.5.3, coded defensively for both old and new builds:
+Learned deploying against 9.5.3, coded defensively for both old and new builds, and running on
+10.0:
 
 - **Saving the LED Panels page restarts fppd by exec-ing itself.** The pid does not change and
   `preStop.sh` / `postStart.sh` do not run, but the overlay comes back disabled and an existing

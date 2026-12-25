@@ -706,7 +706,7 @@ class TestDaemonList(unittest.TestCase):
                         aircraft("ccc", 41.20), aircraft("ddd", 41.25)]
 
         fm = FlightMatrix(Settings({"Latitude": "41.089", "Longitude": "-112.0", "Radius": "25"}))
-        fm.aero, fm.sky, fm.renderer = Aero(), Sky(), Renderer(192, 128)
+        fm.aero, fm.sky, fm.renderer = Aero(), Sky(), Renderer(320, 192)
         fm.write_state = lambda ac=None: None
         fm.poll()
         self.assertEqual(looked_up, ["CSaaa"])
@@ -801,7 +801,7 @@ class TestFppdRestart(unittest.TestCase):
         fm.draw(1001.0)
         self.assertEqual((fm.output.opens, fm.output.enables), (2, 2))
         self.assertEqual(fm.output.pushed[-1], 192 * 96 * 3)
-        self.assertEqual(fm.renderer.layout.main.scale, 3)
+        self.assertEqual(fm.renderer.layout.rows, 4)
 
     def test_daemon_keeps_trying_while_fppd_is_down(self):
         fm = self.daemon()
@@ -848,10 +848,11 @@ class TestWalls(unittest.TestCase):
         # wall size -> main flight scale, (list x, y, scale, rows) or None
         for size, scale, listing in (
                 ((64, 32), 1, None), ((128, 64), 2, None), ((32, 16), 1, None),
-                ((320, 64), 2, (128, 0, 2, 4)),
-                ((192, 128), 3, (0, 96, 2, 2)),
+                ((320, 64), 2, (128, 0, 1, 9)),
+                ((192, 96), 2, (0, 64, 1, 4)),
+                ((192, 128), 3, (0, 96, 1, 4)),
                 ((320, 192), 5, (0, 160, 2, 2)),
-                ((160, 96), 2, (0, 64, 2, 2))):
+                ((160, 96), 2, (0, 64, 1, 4))):
             with self.subTest(size=size):
                 plan = plan_layout(*size)
                 self.assertEqual(plan.main.scale, scale)
