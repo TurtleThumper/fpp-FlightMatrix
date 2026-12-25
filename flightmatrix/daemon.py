@@ -85,6 +85,9 @@ class FlightMatrix:
         # When rate-limited, back off until this monotonic time before polling
         # again (capped per-recheck below), and remember it for the display.
         self.rate_limited_until: float = 0.0
+        # Set when OpenSky's certificate looks "not yet valid", which means this
+        # board's clock is behind rather than anything being wrong at OpenSky.
+        self.clock_wrong = False
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -129,6 +132,7 @@ class FlightMatrix:
 
     def poll(self) -> None:
         self.last_poll = time.time()
+        self.clock_wrong = False
         try:
             aircraft = self.sky.fetch()
             self.last_error = ""
@@ -143,7 +147,16 @@ class FlightMatrix:
             log.warning("OpenSky rate limited, retry after %ss", exc.retry_after)
             aircraft = []
         except requests.RequestException as exc:
-            self.last_error = f"OpenSky: {exc}"
+            if "certificate is not yet valid" in str(exc):
+                # Boards without a battery-backed clock boot with an old date and
+                # rely on NTP. The raw SSL text hides that, so name the cause.
+                self.clock_wrong = True
+                self.last_error = (
+                    f"FPP clock is wrong (it says {time.strftime('%Y-%m-%d %H:%M')}). "
+                    "Check the NTP server in FPP Settings > Time: use a plain hostname "
+                    "such as pool.ntp.org, without https://")
+            else:
+                self.last_error = f"OpenSky: {exc}"
             log.warning("OpenSky poll failed: %s", exc)
             # Feed the selector nothing rather than returning early, so the grace
             # timer still runs and a stale aircraft eventually clears.
@@ -233,12 +246,14 @@ class FlightMatrix:
             self.overlay_enabled = True
 
         if current is None:
-            # Distinguish "genuinely nothing overhead" from off-hours or from
-            # OpenSky rate-limiting us - both previously looked like empty sky.
+            # Distinguish "genuinely nothing overhead" from off-hours, a wrong
+            # clock or OpenSky rate-limiting us - all would look like empty sky.
             if off_hours:
                 label = "OFF HOURS"
             elif self.rate_limited_until > now:
                 label = "OPENSKY LIMIT"
+            elif self.clock_wrong:
+                label = "CHECK CLOCK"
             else:
                 label = None
             frame = self.renderer.render_idle(self.idle_mode, now, label=label)

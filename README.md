@@ -195,7 +195,11 @@ is 16h of polling instead of 24h, and overnight it spends nothing.
 ### Idle display states
 
 When there is no aircraft to show, the clock idle mode labels *why*: `NO TRAFFIC` (nothing in
-range), `OFF HOURS` (outside the active-hours window), or `OPENSKY LIMIT` (rate-limited).
+range), `OFF HOURS` (outside the active-hours window), `OPENSKY LIMIT` (rate-limited), or
+`CHECK CLOCK` (the FPP's date is wrong, so OpenSky's certificate is rejected as "not yet
+valid"). For `CHECK CLOCK`, check the NTP server in FPP Settings > Time: it must be a plain
+hostname such as `pool.ntp.org`, without `https://`. It can also show briefly after a power-up
+until the clock syncs.
 
 ## Settings
 

@@ -9,8 +9,11 @@ import pathlib
 import tempfile
 import unittest
 
+import requests
+
 from flightmatrix import geocode
 from flightmatrix.aeroapi import AeroAPI, FlightInfo
+from flightmatrix.daemon import FlightMatrix
 from flightmatrix.geocode import GeocodeError
 from flightmatrix.font import FONT_4X5, FONT_5X7, FONT_LARGE, FONT_SMALL
 from flightmatrix.opensky import (Aircraft, OpenSky, OpenSkyRateLimited, bearing_deg,
@@ -340,6 +343,61 @@ class TestRateLimit(unittest.TestCase):
         with self.assertRaises(OpenSkyRateLimited) as ctx:
             self._sky(resp).fetch()
         self.assertEqual(ctx.exception.retry_after, 60)
+
+
+class TestClockError(unittest.TestCase):
+    """A board with no RTC boots with an old date, and TLS then fails."""
+
+    # What requests really raised on a PocketBeagle stuck in 2024.
+    NOT_YET_VALID = (
+        "HTTPSConnectionPool(host='auth.opensky-network.org', port=443): Max retries "
+        "exceeded with url: /token (Caused by SSLError(SSLCertVerificationError(1, "
+        "'[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: certificate is "
+        "not yet valid (_ssl.c:992)')))")
+
+    def _poll(self, *results):
+        fm = FlightMatrix(Settings({"OverlayModel": "x", "IdleMode": "clock"}))
+        fm.write_state = lambda ac=None: None
+        queue = list(results)
+
+        def fetch():
+            r = queue.pop(0)
+            if isinstance(r, Exception):
+                raise r
+            return r
+        fm.sky.fetch = fetch
+        for _ in results:
+            fm.poll()
+        return fm
+
+    def test_not_yet_valid_certificate_blames_the_clock(self):
+        fm = self._poll(requests.exceptions.SSLError(self.NOT_YET_VALID))
+        self.assertTrue(fm.clock_wrong)
+        self.assertIn("clock is wrong", fm.last_error)
+        self.assertIn("NTP", fm.last_error)
+        self.assertNotIn("HTTPSConnectionPool", fm.last_error)
+
+    def test_other_errors_are_reported_as_they_are(self):
+        for msg in ("Name or service not known", "certificate has expired",
+                    "401 Client Error: Unauthorized"):
+            fm = self._poll(requests.exceptions.ConnectionError(msg))
+            self.assertFalse(fm.clock_wrong)
+            self.assertEqual(fm.last_error, "OpenSky: " + msg)
+
+    def test_clears_once_the_clock_is_fixed(self):
+        fm = self._poll(requests.exceptions.SSLError(self.NOT_YET_VALID), [])
+        self.assertFalse(fm.clock_wrong)
+        self.assertEqual(fm.last_error, "")
+
+    def test_panel_says_check_clock(self):
+        fm = self._poll(requests.exceptions.SSLError(self.NOT_YET_VALID))
+        labels = []
+        fm.renderer = type("R", (), {
+            "render_idle": lambda self, mode, now, label=None: labels.append(label)})()
+        fm.output = type("O", (), {"enable": lambda self: None,
+                                   "push": lambda self, frame: None})()
+        fm.draw(0.0)
+        self.assertEqual(labels, ["CHECK CLOCK"])
 
 
 class TestSelector(unittest.TestCase):
