@@ -114,6 +114,10 @@ $unitLabel = $currentUnits === "km" ? "kilometers" : "miles";
 <p>Pixel Overlay Model: <?php PrintSettingSelect("OverlayModel", "OverlayModel", 0, 0, "LED Panels", $overlayModels, "fpp-FlightMatrix"); ?><br />
    Create the model first under Input/Output Setup &gt; Pixel Overlay Models. FlightMatrix writes
    into the model's shared-memory overlay buffer, so the model geometry must match the panel.</p>
+<p>Detected wall: <strong id="fwWall">checking...</strong><br />
+   Set the panel type (P5, P10) and how many wide and tall under Input/Output Setup &gt; Channel
+   Outputs &gt; LED Panels, then restart FPPD. FlightMatrix picks up the size from there and scales
+   to fit, up to 5 panels wide by 6 tall.</p>
 <p>Brightness: <?php PrintSettingSelect("Brightness", "Brightness", 0, 0, "100", $brightnessOptions, "fpp-FlightMatrix"); ?><br />
    Dims everything FlightMatrix draws, independent of FPP's global brightness. Takes effect on
    Restart. Handy paired with active hours - run a dim clock late, full brightness by day.</p>
@@ -218,6 +222,49 @@ function flightmatrixMaskField(id) {
 </div>
 
 <script type="text/javascript">
+// Describe the wall behind the selected overlay model. FPP knows the panel
+// resolution but not the pitch, so P5/P10 is inferred from the usual sizes.
+function flightmatrixDescribeWall(model, outputs) {
+    var size = model.width + 'x' + model.height, pitch = { '64x32': 'P5', '32x16': 'P10' };
+    var wall = $.grep(outputs, function (o) {
+        return o.type === 'LEDPanelMatrix' && o.enabled
+            && o.LEDPanelCols * o.panelWidth === model.width
+            && o.LEDPanelRows * o.panelHeight === model.height;
+    })[0];
+    if (!wall) {
+        return size + ' pixels' + (model.width > 320 || model.height > 192
+            ? ' - larger than the supported 5 wide x 6 tall' : '');
+    }
+    var panel = wall.panelWidth + 'x' + wall.panelHeight;
+    return wall.LEDPanelCols + ' wide x ' + wall.LEDPanelRows + ' tall, ' + panel + ' panels'
+        + (pitch[panel] ? ' (' + pitch[panel] + ')' : '') + ', ' + size + ' pixels'
+        + (wall.LEDPanelCols > 5 || wall.LEDPanelRows > 6
+            ? ' - larger than the supported 5 wide x 6 tall' : '');
+}
+
+function flightmatrixDetectWall() {
+    var name = $('#OverlayModel').val();
+    if (!name) {
+        $('#fwWall').text('no overlay model selected');
+        return;
+    }
+    $.when($.getJSON('api/overlays/model/' + encodeURIComponent(name)),
+           // A missing panel config still leaves the model size worth showing.
+           $.getJSON('api/channel/output/channelOutputsJSON').then(
+               function (d) { return d; }, function () { return $.Deferred().resolve({}); }))
+        .done(function (model, config) {
+            var m = model[0];
+            $('#fwWall').text(m && m.width
+                ? flightmatrixDescribeWall(m, (config && config.channelOutputs) || [])
+                : 'overlay model not found');
+        })
+        .fail(function () { $('#fwWall').text('could not read the overlay model from FPP'); });
+}
+$(document).ready(function () {
+    flightmatrixDetectWall();
+    $('#OverlayModel').on('change', flightmatrixDetectWall);
+});
+
 function flightmatrixUnitsChanged() {
     $('#fwUnitLabel').text($('#Units').val() === 'km' ? 'kilometers' : 'miles');
 }

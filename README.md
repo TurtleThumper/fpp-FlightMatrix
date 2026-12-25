@@ -62,8 +62,36 @@ y 30-31   proximity bar            full overhead, empty at the search radius
 ```
 
 Lines longer than their window scroll individually, with a pause at the start of each cycle
-so the first characters are readable. Other panel sizes work; the bar drops off anything too
-short and the rows simply have more or less room.
+so the first characters are readable.
+
+## Bigger walls
+
+Anything from one panel up to 5 wide x 6 tall, in P5 (64x32) or P10 (32x16). The text is
+enlarged in whole steps as far as the wall allows, then whatever space is left lists the next
+closest flights: callsign, route, distance and bearing.
+
+| Wall | Pixels | Main flight | Other flights |
+|---|---|---|---|
+| 1x1 P5 or 2x2 P10 | 64x32 | 1x, the layout above | none |
+| 2x2 P5 | 128x64 | 2x | none |
+| 3x3 P5 | 192x96 | 3x | none |
+| 3x4 P5 | 192x128 | 3x | 2 below |
+| 5x2 P5 | 320x64 | 2x | 4 to the right |
+| 5x6 P5 | 320x192 | 5x | 2 below |
+| 5x6 P10 | 160x96 | 2x | 2 below |
+| 1x1 P10 | 32x16 | headline plus one scrolling line | none |
+
+The list never costs anything: a listed flight shows its route only when an earlier lookup
+left it in the AeroAPI cache and the row has room. Only the main flight is ever looked up.
+
+**The wall is set up in FPP, not here.** Under Input/Output Setup > Channel Outputs > LED
+Panels, choose the panel size and how many wide and tall, then restart FPPD. The Setup page
+shows what was detected. On a PocketScroller, wire one output per row with up to 5 panels
+chained on it; its 6 outputs are what sets the 6-row limit. P10 panels come in several scan
+rates, so match FPP's panel size setting to the ones you have.
+
+The daemon notices when fppd restarts or the wall is resized and reattaches within about 10
+seconds, so FlightMatrix itself does not need a restart.
 
 The headline is derived from the ADS-B callsign, not AeroAPI: an airline callsign is the
 3-letter ICAO operator code plus the flight number (`SKW3291` -> `SKW 3291`), which is what
@@ -151,16 +179,19 @@ python3 -m flightmatrix.auth
 # postal-code lookup
 python3 -m flightmatrix.geocode 84075 us
 
-# renderer with no panel involved: writes a 64x32 PNG
+# renderer with no panel involved: writes a PNG, 64x32 unless told otherwise
 python3 -m flightmatrix.render --dump /tmp/frame.png
 python3 -m flightmatrix.render --dump /tmp/scrolled.png --seconds 3
+python3 -m flightmatrix.render --dump /tmp/wall.png --width 320 --height 192
 
-# offline test suite, 74 tests, no network and no FPP
+# offline test suite, 101 tests, no network and no FPP
 python3 -m unittest discover -s tests -t .
 ```
 
 Then Start it from the setup page and watch a real aircraft. Cross-check the readout against
-FlightRadar24 for the same plane. You can read back exactly what is on the panel with
+FlightRadar24 for the same plane. **Status > FlightMatrix - Status** has a panel preview that
+refreshes every 10 seconds; it shows the pixels FPP is really sending, so sequences and the test
+pattern appear there too. You can also read back exactly what is on the panel with
 `GET /api/overlays/model/LED%20Panels/data`.
 
 ## Cost control
@@ -230,7 +261,7 @@ Stored in `/home/fpp/media/config/plugin.fpp-FlightMatrix`:
 pluginInfo.json           FPP plugin manifest
 menu.inc                  status / content / help menu entries
 content.php               settings page (auto-saving fields + zip lookup + controls)
-status.php                runtime status, reads the daemon's state file
+status.php                runtime status from the daemon's state file, plus the panel preview
 api.php                   /api/plugin/fpp-FlightMatrix/{status,start,stop,restart,test,geocode/:code}
 about.php                 help page
 commands/                 FlightMatrix Start / Stop, for playlists and schedules
@@ -248,13 +279,16 @@ flightmatrix/font.py        the bitmap fonts and bearing arrows
 flightmatrix/render.py      frame composition, stdlib only
 flightmatrix/output.py      the shared-memory writer
 flightmatrix/daemon.py      the loop; writes its own pid file
-tests/                    offline tests (74)
+tests/                    offline tests (101)
 ```
 
 ## FPP 9.5.x compatibility notes
 
 Learned deploying against 9.5.3, coded defensively for both old and new builds:
 
+- **Saving the LED Panels page restarts fppd by exec-ing itself.** The pid does not change and
+  `preStop.sh` / `postStart.sh` do not run, but the overlay comes back disabled and an existing
+  mapping no longer reaches the panel. `OverlayOutput.stale()` watches fppd's uptime for this.
 - **`clear` is a GET, not a PUT**, on 9.5.x (`PUT .../clear` 404s). `output.py` tries GET
   first and falls back to PUT.
 - **The model endpoint can briefly return JSON `null`** right after startup. `model_info()`
@@ -287,5 +321,4 @@ An RTL-SDR feeding dump1090 removes the API limits, the auth, and the lag entire
 
 ## Upcoming Features
 
-- More panel layout sizes of 2x2 and 2x4 and 3x4
 - Add Airline logos for the flights to the larger layouts

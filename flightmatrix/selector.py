@@ -37,6 +37,9 @@ class Selector:
         self.config = config
         self.current: Aircraft | None = None
         self._last_seen: float = 0.0
+        # Everything else in range, nearest first, for walls with room to list it.
+        self.others: list[Aircraft] = []
+        self._others_seen: float = 0.0
 
     def _annotate(self, ac: Aircraft) -> Aircraft:
         ac.distance_km = haversine_km(
@@ -57,9 +60,28 @@ class Selector:
     def update(self, aircraft: list[Aircraft], now: float | None = None) -> Aircraft | None:
         """Feed a fresh poll in, get back the aircraft to display (or None)."""
         now = now if now is not None else time.time()
+        candidates = self._candidates(aircraft)
+        self._update_current(candidates, now)
+        self._update_others(candidates, now)
+        return self.current
+
+    def _candidates(self, aircraft: list[Aircraft]) -> list[Aircraft]:
         candidates = [ac for ac in (self._annotate(a) for a in aircraft) if self._eligible(ac)]
         candidates.sort(key=lambda a: a.distance_km)
+        return candidates
 
+    def _update_others(self, candidates: list[Aircraft], now: float) -> None:
+        # An empty poll is as likely a failed one as an empty sky, so hold the
+        # list for the same grace period as the current aircraft.
+        if candidates:
+            self.others = candidates
+            self._others_seen = now
+        elif now - self._others_seen > GRACE_SEC:
+            self.others = []
+        current = self.current.icao24 if self.current else None
+        self.others = [a for a in self.others if a.icao24 != current]
+
+    def _update_current(self, candidates: list[Aircraft], now: float) -> None:
         # Refresh the held aircraft's position if it is still being reported.
         if self.current is not None:
             still_there = next((a for a in candidates if a.icao24 == self.current.icao24), None)
@@ -71,7 +93,7 @@ class Selector:
                 self.current = None
 
         if not candidates:
-            return self.current
+            return
 
         nearest = candidates[0]
         if self.current is None:
@@ -85,8 +107,6 @@ class Selector:
                      self._label(nearest), nearest.distance_km)
             self.current = nearest
             self._last_seen = now
-
-        return self.current
 
     @staticmethod
     def _label(ac: Aircraft) -> str:

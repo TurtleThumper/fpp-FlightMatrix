@@ -30,6 +30,18 @@ they lose focus.</p>
 <li>Press <b>Restart</b>. Tick <b>Start automatically when FPP starts</b> to survive reboots.</li>
 </ol>
 
+<h3>Bigger walls</h3>
+<p>Works on anything from one panel up to 5 wide by 6 tall, in P5 (64x32) or P10 (32x16). Set the
+panel size and layout under <b>Input/Output Setup &gt; Channel Outputs &gt; LED Panels</b> and restart
+FPPD; FlightMatrix picks up the new size by itself. On a PocketScroller, wire one output per row
+with up to 5 panels chained on it. P10 panels come in several scan rates, so match FPP's setting to
+yours.</p>
+<p>The text grows as far as the wall allows, then any space left lists the next closest flights.
+Listed flights never use an AeroAPI lookup; they show a route only if it is already cached.</p>
+
+<h3>Panel preview</h3>
+<p><b>FlightMatrix - Status</b> shows the panel as FPP is driving it, refreshed every 10 seconds.</p>
+
 <h3>Triggering from playlists</h3>
 <p>The plugin registers two FPP commands, <b>FlightMatrix Start</b> and <b>FlightMatrix Stop</b>,
 so the display can be turned on and off from playlists, schedules and events. Commands are

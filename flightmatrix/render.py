@@ -1,4 +1,4 @@
-"""Draw the 64x32 frame.
+"""Draw a frame for any wall from one panel up to 5 wide x 6 tall.
 
 Deliberately no Pillow at runtime. The whole job is blitting hand-drawn 3x5 and
 5x7 glyphs onto a flat RGB bytearray, which stdlib does fine, and a BeagleBone
@@ -13,7 +13,9 @@ import re
 import struct
 import time
 import zlib
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from functools import lru_cache
 
 from .aeroapi import FlightInfo
 from .font import ARROWS, FONT_LARGE, FONT_SMALL, BitmapFont
@@ -34,67 +36,85 @@ COMPASS_POINTS = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
 AIRLINE_CALLSIGN = re.compile(r"^([A-Z]{3})(\d[0-9A-Z]*)$")
 
 
+@lru_cache(maxsize=512)
+def _glyph_runs(rows: tuple[str, ...], bold: bool) -> tuple[tuple[int, int, int], ...]:
+    """A glyph as horizontal (dx, dy, length) runs of lit pixels.
+
+    bold smears each lit pixel one column right, making strokes 2px wide."""
+    runs = []
+    for dy, row in enumerate(rows):
+        cells = [c == "#" for c in row] + [False]
+        if bold:
+            cells = [cells[i] or (i > 0 and cells[i - 1]) for i in range(len(cells))] + [False]
+        start = None
+        for dx, lit in enumerate(cells):
+            if lit and start is None:
+                start = dx
+            elif not lit and start is not None:
+                runs.append((start, dy, dx - start))
+                start = None
+    return tuple(runs)
+
+
 class Canvas:
-    """Flat RGB frame buffer with just enough drawing to render text rows."""
+    """Flat RGB frame buffer with just enough drawing to render text rows.
+
+    Everything is drawn as horizontal runs written in one slice. A 5x6 wall is
+    30 times the pixels of one panel, far too many to set one at a time from
+    Python on a BeagleBone. Coordinates are always physical pixels; scale only
+    enlarges the thing being drawn."""
 
     def __init__(self, width: int, height: int):
         self.width = width
         self.height = height
         self.buf = bytearray(width * height * 3)
+        self._blank = bytes(width * height * 3)
 
     def clear(self) -> None:
-        # Zeroing in place avoids reallocating a 6 KB buffer 20 times a second.
-        for i in range(len(self.buf)):
-            self.buf[i] = 0
-
-    def set_pixel(self, x: int, y: int, color: tuple[int, int, int]) -> None:
-        if not (0 <= x < self.width and 0 <= y < self.height):
-            return
-        i = (y * self.width + x) * 3
-        self.buf[i] = color[0]
-        self.buf[i + 1] = color[1]
-        self.buf[i + 2] = color[2]
-
-    def hline(self, x: int, y: int, length: int, color: tuple[int, int, int]) -> None:
-        for dx in range(length):
-            self.set_pixel(x + dx, y, color)
+        self.buf[:] = self._blank
 
     def rect(self, x: int, y: int, w: int, h: int, color: tuple[int, int, int]) -> None:
-        for dy in range(h):
-            self.hline(x, y + dy, w, color)
+        left, right = max(0, x), min(self.width, x + w)
+        if right <= left:
+            return
+        line = bytes(color) * (right - left)
+        stride = self.width * 3
+        for row in range(max(0, y), min(self.height, y + h)):
+            i = row * stride + left * 3
+            self.buf[i:i + len(line)] = line
 
-    def blit(self, x: int, y: int, rows: tuple[str, ...], color: tuple[int, int, int]) -> None:
+    def set_pixel(self, x: int, y: int, color: tuple[int, int, int]) -> None:
+        self.rect(x, y, 1, 1, color)
+
+    def hline(self, x: int, y: int, length: int, color: tuple[int, int, int]) -> None:
+        self.rect(x, y, length, 1, color)
+
+    def blit(self, x: int, y: int, rows: tuple[str, ...], color: tuple[int, int, int],
+             scale: int = 1) -> None:
         """Draw a raw glyph bitmap, for the bearing arrows."""
-        for dy, row in enumerate(rows):
-            for dx, cell in enumerate(row):
-                if cell == "#":
-                    self.set_pixel(x + dx, y + dy, color)
+        for dx, dy, length in _glyph_runs(rows, False):
+            self.rect(x + dx * scale, y + dy * scale, length * scale, scale, color)
 
     def text(self, x: int, y: int, text: str, font: BitmapFont,
              color: tuple[int, int, int], clip_x: int = 0, clip_w: int | None = None,
-             bold: bool = False) -> int:
+             bold: bool = False, scale: int = 1) -> int:
         """Blit text, honouring a horizontal clip window so scrolled rows stay
         inside their own column band. Returns the x after the last glyph.
 
-        bold=True smears each lit pixel one column right, making strokes 2px
-        wide; the per-glyph advance grows by 1 so glyphs do not merge."""
+        With bold the per-glyph advance grows by 1 so glyphs do not merge."""
         clip_right = self.width if clip_w is None else clip_x + clip_w
         extra = 1 if bold else 0
         cx = x
         for char in text:
-            rows = font.glyph(char)
+            advance = (font.advance(char) + extra) * scale
             # Cheap reject for glyphs entirely outside the window, which matters
             # when a long scrolling string is mostly off-panel.
-            if cx + len(rows[0]) + extra > clip_x and cx < clip_right:
-                for dy, row in enumerate(rows):
-                    for dx, cell in enumerate(row):
-                        if cell != "#":
-                            continue
-                        for bx in range(dx, dx + 1 + extra):  # dx, and dx+1 when bold
-                            px = cx + bx
-                            if clip_x <= px < clip_right:
-                                self.set_pixel(px, y + dy, color)
-            cx += font.advance(char) + extra
+            if cx + advance > clip_x and cx < clip_right:
+                for dx, dy, length in _glyph_runs(font.glyph(char), bold):
+                    left = max(clip_x, cx + dx * scale)
+                    right = min(clip_right, cx + (dx + length) * scale)
+                    self.rect(left, y + dy * scale, right - left, scale, color)
+            cx += advance
         return cx
 
     def to_png(self) -> bytes:
@@ -147,17 +167,114 @@ class Theme:
     dim: tuple[int, int, int] = (0, 90, 140)
 
 
+@dataclass(frozen=True)
+class Block:
+    """A region of the wall. x and y are physical pixels; width and height are
+    logical ones, each drawn as a scale x scale square."""
+    x: int
+    y: int
+    width: int
+    height: int
+    scale: int
+
+
+@dataclass(frozen=True)
+class Layout:
+    main: Block
+    listing: Block | None = None
+    rows: int = 0  # how many other flights the listing has room for
+
+
+# The main flight is designed on this grid and enlarged in whole steps.
+BASE_W, BASE_H = 64, 32
+# List rows are 5px text plus a 2px gap.
+LIST_PITCH = 7
+LIST_MIN_ROWS = 2
+
+
+def _plan_list(x: int, y: int, w: int, h: int, max_scale: int) -> tuple[Block, int] | None:
+    """The biggest text that still fits a useful list in this many pixels."""
+    for scale in range(max_scale, 0, -1):
+        block = Block(x, y, w // scale, h // scale, scale)
+        rows = block.height // LIST_PITCH
+        if rows >= LIST_MIN_ROWS and block.width >= BASE_W:
+            return block, rows
+    return None
+
+
+def plan_layout(width: int, height: int) -> Layout:
+    """Bigger, then more: enlarge the main flight as far as the wall allows, then
+    give whatever is left below it, or to its right, to a list of other flights."""
+    scale = max(1, min(width // BASE_W, height // BASE_H))
+    main_w, main_h = BASE_W * scale, BASE_H * scale
+
+    below = _plan_list(0, main_h, width, height - main_h, scale)
+    right = _plan_list(main_w, 0, width - main_w, height, scale)
+    if below and right:
+        # Only when neither dimension divides evenly. Keep the roomier one.
+        if width * (height - main_h) >= (width - main_w) * height:
+            right = None
+        else:
+            below = None
+
+    if below:
+        return Layout(Block(0, 0, width // scale, BASE_H, scale), *below)
+    if right:
+        return Layout(Block(0, 0, BASE_W, height // scale, scale), *right)
+    return Layout(Block(0, 0, width // scale, height // scale, scale))
+
+
+class View:
+    """Records drawing into one block, translating logical to physical pixels.
+
+    Recording rather than drawing lets the renderer notice that a frame is the
+    same as the last one, which most are between scroll steps."""
+
+    def __init__(self, ops: list, block: Block):
+        self.ops = ops
+        self.block = block
+        self.width = block.width
+        self.height = block.height
+
+    def text(self, x: int, y: int, text: str, font: BitmapFont, color: tuple[int, int, int],
+             clip_x: int = 0, clip_w: int | None = None, bold: bool = False) -> None:
+        b = self.block
+        clip_w = self.width - clip_x if clip_w is None else clip_w
+        self.ops.append(("text", b.x + x * b.scale, b.y + y * b.scale, text, font, color,
+                         b.x + clip_x * b.scale, clip_w * b.scale, bold, b.scale))
+
+    def rect(self, x: int, y: int, w: int, h: int, color: tuple[int, int, int]) -> None:
+        b = self.block
+        self.ops.append(("rect", b.x + x * b.scale, b.y + y * b.scale,
+                         w * b.scale, h * b.scale, color))
+
+    def blit(self, x: int, y: int, rows: tuple[str, ...], color: tuple[int, int, int]) -> None:
+        b = self.block
+        self.ops.append(("blit", b.x + x * b.scale, b.y + y * b.scale, rows, color, b.scale))
+
+    def scrolled(self, y: int, text: str, font: BitmapFont, color: tuple[int, int, int],
+                 now: float, window: int | None = None, x: int = 0) -> None:
+        window = self.width - x if window is None else window
+        offset = scroll_offset(text, font, window, now)
+        self.text(x - offset, y, text, font, color, clip_x=x, clip_w=window)
+        if offset:
+            # Second copy so the line wraps continuously instead of going blank.
+            cycle_px = font.text_width(text) + SCROLL_GAP_PX
+            self.text(x - offset + cycle_px, y, text, font, color, clip_x=x, clip_w=window)
+
+
 class Renderer:
     """Turns an aircraft plus its AeroAPI record into frames.
 
-    Row plan for 64x32, which is what the layout is tuned for:
+    Row plan for the main flight, in logical pixels on a 64x32 grid:
         y 0-6    headline, 5x7, accent  - airline and flight number
-        y 9-13   route, 3x5             - SLC > ATL
-        y 15-19  type and altitude, 3x5
-        y 21-25  distance, bearing, speed, 3x5
-        y 27-31  proximity bar
-    Taller panels get the same rows with the bar pushed to the bottom; shorter
-    ones lose rows from the bottom up.
+        y 9-13   route, 4x5             - SLC > ATL
+        y 15-19  type and altitude, 4x5
+        y 21-25  distance, bearing, speed, 4x5
+        y 30-31  proximity bar
+    plan_layout() decides how far that is enlarged and where the list of other
+    flights goes. Panels too short for the four rows get the headline and one
+    scrolling line carrying everything else.
     """
 
     def __init__(self, width: int = 64, height: int = 32, theme: Theme | None = None,
@@ -171,6 +288,22 @@ class Renderer:
         self.radius_km = radius_km if radius_km > 0 else 40.0
         self.clock_24 = clock_24
         self.canvas = Canvas(width, height)
+        self.layout = plan_layout(width, height)
+        # The idle clock and test pattern have no list, so they use the whole wall.
+        scale = self.layout.main.scale
+        self._whole = Block(0, 0, width // scale, height // scale, scale)
+        self._last_ops: list | None = None
+        self._last_frame = b""
+
+    def _paint(self, ops: list) -> bytes:
+        """Draw the recorded operations, or reuse the last frame if identical."""
+        if ops != self._last_ops:
+            self.canvas.clear()
+            for name, *args in ops:
+                getattr(self.canvas, name)(*args)
+            self._last_ops = ops
+            self._last_frame = bytes(self.canvas.buf)
+        return self._last_frame
 
     def _distance(self, km: float) -> str:
         value = km if self.units == "km" else km / KM_PER_MILE
@@ -179,18 +312,6 @@ class Renderer:
     def _row(self, index: int) -> int:
         # Detail rows are 6px apart starting under the 7px headline.
         return 9 + index * 6
-
-    def _scrolled(self, y: int, text: str, font: BitmapFont,
-                  color: tuple[int, int, int], now: float, window: int | None = None) -> None:
-        window = self.width if window is None else window
-        offset = scroll_offset(text, font, window, now)
-        if offset == 0:
-            self.canvas.text(0, y, text, font, color, clip_x=0, clip_w=window)
-            return
-        cycle_px = font.text_width(text) + SCROLL_GAP_PX
-        self.canvas.text(-offset, y, text, font, color, clip_x=0, clip_w=window)
-        # Second copy so the line wraps continuously instead of going blank.
-        self.canvas.text(-offset + cycle_px, y, text, font, color, clip_x=0, clip_w=window)
 
     def _headline(self, ac: Aircraft, info: FlightInfo) -> str:
         # Derive the headline from the ADS-B callsign, not AeroAPI. An airline
@@ -230,89 +351,146 @@ class Renderer:
     def _stats(self, ac: Aircraft) -> str:
         return f"{self._distance(ac.distance_km)} {ac.velocity_kt:.0f}KT"
 
-    def render_flight(self, ac: Aircraft, info: FlightInfo, now: float | None = None) -> bytes:
+    def render_flight(self, ac: Aircraft, info: FlightInfo, now: float | None = None,
+                      others: Sequence[tuple[Aircraft, FlightInfo]] = ()) -> bytes:
         now = now if now is not None else time.time()
-        c = self.canvas
-        c.clear()
+        ops: list = []
+        self._draw_main(View(ops, self.layout.main), ac, info, now)
+        if self.layout.listing and others:
+            self._draw_list(View(ops, self.layout.listing), others[:self.layout.rows], now)
+        return self._paint(ops)
 
-        self._scrolled(0, self._headline(ac, info), FONT_LARGE, self.theme.accent, now)
-        self._scrolled(self._row(0), self._route(ac, info), FONT_SMALL, self.theme.text, now)
-        self._scrolled(self._row(1), self._detail(ac, info), FONT_SMALL, self.theme.text, now)
+    def _draw_main(self, v: View, ac: Aircraft, info: FlightInfo, now: float) -> None:
+        v.scrolled(0, self._headline(ac, info), FONT_LARGE, self.theme.accent, now)
+
+        if v.height < self._row(2) + FONT_SMALL.height:
+            line = "  ".join((self._route(ac, info), self._detail(ac, info), self._stats(ac)))
+            v.scrolled(self._row(0), line, FONT_SMALL, self.theme.text, now)
+            return
+
+        v.scrolled(self._row(0), self._route(ac, info), FONT_SMALL, self.theme.text, now)
+        v.scrolled(self._row(1), self._detail(ac, info), FONT_SMALL, self.theme.text, now)
 
         # The stats row keeps the right-hand 6px clear for the bearing arrow, so
         # it gets a narrower scroll window than the rows above it.
-        stats_window = max(0, self.width - 6)
-        self._scrolled(self._row(2), self._stats(ac), FONT_SMALL, self.theme.text, now,
-                       window=stats_window)
-        c.blit(self.width - 5, self._row(2), ARROWS[compass(ac.bearing_deg)], self.theme.accent)
+        v.scrolled(self._row(2), self._stats(ac), FONT_SMALL, self.theme.text, now,
+                   window=max(0, v.width - 6))
+        v.blit(v.width - 5, self._row(2), ARROWS[compass(ac.bearing_deg)], self.theme.accent)
 
-        self._proximity_bar(ac)
-        return bytes(c.buf)
+        self._proximity_bar(v, ac)
 
-    def _proximity_bar(self, ac: Aircraft) -> None:
-        y = self.height - 2
+    def _draw_list(self, v: View, flights: Sequence[tuple[Aircraft, FlightInfo]],
+                   now: float) -> None:
+        """One row per flight: callsign, route if there is room, distance, bearing."""
+        left = 0
+        if v.block.x > 0:
+            # Beside the main flight it needs a divider. Below it, the proximity
+            # bar already runs the full width and does that job.
+            v.rect(0, 0, 1, v.height, self.theme.dim)
+            left = 3
+
+        gap = 3
+        names = [self._headline(ac, info) for ac, info in flights]
+        distances = [self._distance(ac.distance_km) for ac, _ in flights]
+        name_w = max(FONT_SMALL.text_width(n) for n in names)
+        dist_w = max(FONT_SMALL.text_width(d) for d in distances)
+
+        # On a narrow list the callsign matters more than the arrow.
+        right = v.width
+        show_arrow = left + name_w + gap + dist_w + gap + 5 <= right
+        if show_arrow:
+            right -= 5 + gap
+        name_w = min(name_w, right - dist_w - gap - left)
+        route_x = left + name_w + 2 * gap
+        route_w = right - dist_w - 2 * gap - route_x
+
+        y = max(0, (v.height - (self.layout.rows * LIST_PITCH - 2)) // 2)
+        for (ac, info), name, distance in zip(flights, names, distances):
+            v.scrolled(y, name, FONT_SMALL, self.theme.accent, now, window=name_w, x=left)
+            if info.found and (info.origin or info.destination):
+                route = self._route(ac, info)
+                if FONT_SMALL.fits(route, route_w):
+                    v.text(route_x, y, route, FONT_SMALL, self.theme.text)
+            v.text(right - FONT_SMALL.text_width(distance), y, distance, FONT_SMALL,
+                   self.theme.text)
+            if show_arrow:
+                v.blit(v.width - 5, y, ARROWS[compass(ac.bearing_deg)], self.theme.accent)
+            y += LIST_PITCH
+
+    def _proximity_bar(self, v: View, ac: Aircraft) -> None:
+        y = v.height - 2
         if y <= self._row(2) + 5:
             return  # not enough room on a short panel
 
-        self.canvas.hline(0, y, self.width, self.theme.dim)
+        v.rect(0, y, v.width, 1, self.theme.dim)
         # Full bar directly overhead, empty at the edge of the search radius.
         fraction = max(0.0, min(1.0, 1.0 - ac.distance_km / self.radius_km))
-        filled = int(self.width * fraction)
+        filled = int(v.width * fraction)
         if filled:
-            self.canvas.hline(0, y, filled, self.theme.accent)
-            self.canvas.hline(0, y + 1, filled, self.theme.accent)
+            v.rect(0, y, filled, 2, self.theme.accent)
 
     def render_idle(self, mode: str = "blank", now: float | None = None,
                     label: str | None = None) -> bytes:
         now = now if now is not None else time.time()
-        c = self.canvas
-        c.clear()
-
+        ops: list = []
         if mode == "clock":
-            lt = time.localtime(now)
-            y = (self.height - 7) // 2 - 4
-            # Bold (2px strokes) so the clock reads clearly across the room.
-            if self.clock_24:
-                stamp = time.strftime("%H:%M", lt)
-                x = max(0, (self.width - FONT_LARGE.text_width(stamp, bold=True)) // 2)
-                c.text(x, y, stamp, FONT_LARGE, self.theme.text, bold=True)
-            else:
-                # 12-hour: big bold time with the leading zero stripped, plus a
-                # small AM/PM to its right, centered as a group.
-                stamp = f"{lt.tm_hour % 12 or 12}:{lt.tm_min:02d}"
-                mer = "AM" if lt.tm_hour < 12 else "PM"
-                gap = 2
-                big_w = FONT_LARGE.text_width(stamp, bold=True)
-                total = big_w + gap + FONT_SMALL.text_width(mer)
-                x = max(0, (self.width - total) // 2)
-                c.text(x, y, stamp, FONT_LARGE, self.theme.text, bold=True)
-                c.text(x + big_w + gap, y + 2, mer, FONT_SMALL, self.theme.text)
-            # Caller can override the sub-label (e.g. "OPENSKY LIMIT") so a
-            # rate-limited display does not read as empty sky.
-            sub = label or "NO TRAFFIC"
-            lx = max(0, (self.width - FONT_SMALL.text_width(sub)) // 2)
-            c.text(lx, (self.height - 7) // 2 + 6, sub, FONT_SMALL, self.theme.dim)
+            self._draw_clock(View(ops, self._whole), now, label)
+        return self._paint(ops)
 
-        return bytes(c.buf)
+    def _draw_clock(self, v: View, now: float, label: str | None) -> None:
+        lt = time.localtime(now)
+        y = (v.height - 7) // 2 - 4
+        if self.clock_24:
+            stamp, mer = time.strftime("%H:%M", lt), ""
+        else:
+            # 12-hour: big bold time with the leading zero stripped, plus a
+            # small AM/PM to its right, centered as a group.
+            stamp = f"{lt.tm_hour % 12 or 12}:{lt.tm_min:02d}"
+            mer = "AM" if lt.tm_hour < 12 else "PM"
+
+        # Bold (2px strokes) so the clock reads clearly across the room, unless
+        # the panel is too narrow for it.
+        bold = FONT_LARGE.text_width("00:00", bold=True) <= v.width
+        big_w = FONT_LARGE.text_width(stamp, bold=bold)
+        gap = 2
+        total = big_w + gap + FONT_SMALL.text_width(mer) if mer else big_w
+        if total > v.width:
+            mer, total = "", big_w
+        x = max(0, (v.width - total) // 2)
+        v.text(x, y, stamp, FONT_LARGE, self.theme.text, bold=bold)
+        if mer:
+            v.text(x + big_w + gap, y + 2, mer, FONT_SMALL, self.theme.text)
+
+        # Caller can override the sub-label (e.g. "OPENSKY LIMIT") so a
+        # rate-limited display does not read as empty sky.
+        sub = label or "NO TRAFFIC"
+        sub_y = (v.height - 7) // 2 + 6
+        if v.width >= BASE_W:
+            lx = max(0, (v.width - FONT_SMALL.text_width(sub)) // 2)
+            v.text(lx, sub_y, sub, FONT_SMALL, self.theme.dim)
+        else:
+            v.scrolled(sub_y, sub, FONT_SMALL, self.theme.dim, now)
 
     def render_test_pattern(self) -> bytes:
         """A frame with known landmarks, for checking the model geometry."""
-        c = self.canvas
-        c.clear()
+        ops: list = []
 
         # Corner markers: red top-left, green top-right, blue bottom-left,
         # white bottom-right. If those land somewhere unexpected the overlay
-        # model's orientation or start corner is wrong.
-        c.rect(0, 0, 3, 3, (255, 0, 0))
-        c.rect(self.width - 3, 0, 3, 3, (0, 255, 0))
-        c.rect(0, self.height - 3, 3, 3, (0, 0, 255))
-        c.rect(self.width - 3, self.height - 3, 3, 3, (255, 255, 255))
+        # model's orientation or start corner is wrong. Placed in physical
+        # pixels so they sit in the true corners whatever the scale.
+        size = 3 * self._whole.scale
+        right, bottom = self.width - size, self.height - size
+        for x, y, color in ((0, 0, (255, 0, 0)), (right, 0, (0, 255, 0)),
+                            (0, bottom, (0, 0, 255)), (right, bottom, (255, 255, 255))):
+            ops.append(("rect", x, y, size, size, color))
 
-        c.text(2, 1, "FLIGHTMATRIX", FONT_SMALL, self.theme.accent)
-        c.text(5, 8, f"{self.width}X{self.height}", FONT_SMALL, self.theme.text)
-        c.text(5, 15, "DAL 1234", FONT_SMALL, self.theme.text)
-        c.text(5, 22, "SLC > ATL", FONT_SMALL, self.theme.dim)
-        return bytes(c.buf)
+        v = View(ops, self._whole)
+        v.text(2, 1, "FLIGHTMATRIX", FONT_SMALL, self.theme.accent)
+        v.text(5, 8, f"{self.width}X{self.height}", FONT_SMALL, self.theme.text)
+        v.text(5, 15, "DAL 1234", FONT_SMALL, self.theme.text)
+        v.text(5, 22, "SLC > ATL", FONT_SMALL, self.theme.dim)
+        return self._paint(ops)
 
 
 def _main() -> int:
@@ -343,7 +521,14 @@ def _main() -> int:
             distance_km=12.4, bearing_deg=118.0)
         info = FlightInfo(callsign="DAL1234", airline="DL", aircraft_type="B738",
                           origin="SLC", destination="ATL", found=True)
-        frame = renderer.render_flight(sample, info, now=args.seconds)
+        others = [
+            (replace(sample, callsign=callsign, distance_km=km, bearing_deg=bearing),
+             FlightInfo(callsign=callsign, origin=origin, destination=dest, found=bool(dest)))
+            for callsign, km, bearing, origin, dest in (
+                ("SKW3291", 19.3, 2, "SLC", "BOI"), ("UAL88", 30.6, 268, "DEN", "SFO"),
+                ("N355TH", 33.0, 140, "", ""), ("AAL602", 35.4, 190, "PHX", "SLC"),
+                ("SWA1910", 37.0, 225, "SLC", "LAS"), ("FDX1407", 39.1, 80, "MEM", "SLC"))]
+        frame = renderer.render_flight(sample, info, now=args.seconds, others=others)
         renderer.canvas.buf[:] = frame
         with open(args.dump, "wb") as fh:
             fh.write(renderer.canvas.to_png())

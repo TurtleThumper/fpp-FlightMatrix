@@ -53,6 +53,11 @@ class OverlayOutput:
         self.session = session or requests.Session()
         self._fd: int | None = None
         self._map: mmap.mmap | None = None
+        # What stale() compares against to notice fppd replacing the buffer.
+        self._path = ""
+        self._inode = 0
+        self._fppd_start: float | None = None
+        self._monotonic = time.monotonic
         self.width = 0
         self.height = 0
         self.bytes_per_pixel = 3
@@ -130,6 +135,7 @@ class OverlayOutput:
         if self._map is not None:
             return
 
+        self._fppd_start = self._fppd_started()
         info = self.model_info()
         self.width = int(info.get("width", 0))
         self.height = int(info.get("height", 0))
@@ -149,7 +155,8 @@ class OverlayOutput:
                 f"Looked for: {', '.join(self._shm_candidates())}")
 
         self._fd = os.open(path, os.O_RDWR)
-        size = os.fstat(self._fd).st_size
+        stat = os.fstat(self._fd)
+        self._path, self._inode, size = path, stat.st_ino, stat.st_size
         self._map = mmap.mmap(self._fd, size, mmap.MAP_SHARED,
                               mmap.PROT_READ | mmap.PROT_WRITE)
 
@@ -178,6 +185,40 @@ class OverlayOutput:
         if self._fd is not None:
             os.close(self._fd)
             self._fd = None
+
+    def _fppd_started(self) -> float | None:
+        """When fppd started, on this process's monotonic clock. None if unknown."""
+        try:
+            resp = self.session.get(f"{self.api_base}/fppd/status", timeout=3)
+            resp.raise_for_status()
+            return self._monotonic() - float(resp.json()["uptimeTotalSeconds"])
+        except (requests.RequestException, ValueError, KeyError, TypeError):
+            return None
+
+    def stale(self) -> bool:
+        """True when fppd has restarted or replaced the buffer since open().
+
+        Saving the LED Panels page restarts fppd by exec-ing itself: the pid stays
+        the same and no plugin hooks run, but the overlay comes back disabled and
+        our mapping no longer reaches the panel. Writes to it still succeed, so
+        nothing else would ever notice.
+        """
+        if self._map is None:
+            return True
+        try:
+            if os.stat(self._path).st_ino != self._inode:
+                return True
+        except OSError:
+            return True
+
+        started = self._fppd_started()
+        if started is None:
+            return False  # down right now; look again once it answers
+        if self._fppd_start is None:
+            self._fppd_start = started
+        # Uptime is whole seconds, so allow for rounding and a slow reply. A clock
+        # correction can trip this too, which only costs a harmless reattach.
+        return started > self._fppd_start + 3
 
     # -- frames ------------------------------------------------------------
 

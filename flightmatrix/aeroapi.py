@@ -131,6 +131,11 @@ class AeroAPI:
 
     # -- lookup ------------------------------------------------------------
 
+    def cached(self, callsign: str) -> FlightInfo:
+        """What is already known about a flight. Never makes a (paid) request."""
+        callsign = (callsign or "").strip().upper()
+        return (self._read_cache(callsign) if callsign else None) or FlightInfo(callsign=callsign)
+
     def lookup(self, callsign: str) -> FlightInfo:
         callsign = (callsign or "").strip().upper()
         if not callsign:

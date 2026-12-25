@@ -19,13 +19,16 @@ import requests
 
 from .aeroapi import AeroAPI, FlightInfo
 from .auth import OpenSkyAuth
-from .opensky import OpenSky, OpenSkyRateLimited
+from .opensky import Aircraft, OpenSky, OpenSkyRateLimited
 from .output import OverlayError, OverlayOutput
 from .render import Renderer, Theme
 from .selector import Selector, SelectorConfig
 from .settings import KM_PER_MILE, Settings, cache_dir, log_dir, pid_file, state_file
 
 log = logging.getLogger("flightmatrix")
+
+# How often to check that fppd has not restarted underneath us.
+FPPD_CHECK_SEC = 10
 
 # Longest we sleep in one go after a 429. If OpenSky asks for hours, we still
 # re-check this often in case the budget frees up sooner.
@@ -79,9 +82,12 @@ class FlightMatrix:
         self.idle_mode = cfg.str("IdleMode", "blank").lower()
 
         self.info = FlightInfo(callsign="")
+        # Runners-up for walls with room to list them.
+        self.others: list[tuple[Aircraft, FlightInfo]] = []
         self.last_poll: float = 0.0
         self.last_error: str = ""
         self.overlay_enabled = False
+        self.attached = False
         # When rate-limited, back off until this monotonic time before polling
         # again (capped per-recheck below), and remember it for the display.
         self.rate_limited_until: float = 0.0
@@ -168,7 +174,48 @@ class FlightMatrix:
         elif current.callsign and current.callsign != self.info.callsign:
             self.info = self.aero.lookup(current.callsign)
 
+        self._list_others()
         self.write_state(current)
+
+    def _list_others(self) -> None:
+        # Only the main flight is worth a paid lookup. The list shows a route when
+        # an earlier lookup left one in the cache, and goes without otherwise.
+        rows = self.renderer.layout.rows if self.renderer else 0
+        self.others = [(ac, self.aero.cached(ac.callsign)) for ac in self.selector.others[:rows]]
+
+    # -- panel -------------------------------------------------------------
+
+    def attach(self) -> None:
+        """Map the overlay buffer and size the renderer to whatever FPP reports."""
+        self.output.close()
+        self.output.open()
+        self.renderer = Renderer(
+            self.output.width, self.output.height,
+            Theme(text=self.cfg.rgb("TextColor", (255, 255, 255)),
+                  accent=self.cfg.rgb("AccentColor", (255, 170, 0))),
+            units=self.cfg.units(),
+            radius_km=self.radius_km,
+            clock_24=self.cfg.str("ClockFormat", "12").strip() != "12")
+        layout = self.renderer.layout
+        log.info("Wall is %dx%d: main flight at %dx, room to list %d more",
+                 self.output.width, self.output.height, layout.main.scale, layout.rows)
+        self._list_others()
+        self.overlay_enabled = False
+        self.attached = True
+
+    def reattach_if_stale(self) -> None:
+        if self.attached and not self.output.stale():
+            return
+        if self.attached:
+            log.info("fppd restarted or rebuilt the overlay model, reattaching")
+        self.attached = False
+        try:
+            self.attach()
+            self.last_error = ""
+        except (OverlayError, OSError) as exc:
+            # RequestException is an OSError. fppd is probably still coming up.
+            log.warning("Could not reattach to the overlay model, will retry: %s", exc)
+            self.last_error = f"Waiting for FPP: {exc}"
 
     def run(self) -> int:
         signal.signal(signal.SIGTERM, self.stop)
@@ -186,22 +233,15 @@ class FlightMatrix:
                  self.cfg.str("OverlayModel"), self.poll_interval, self.cfg.int("Fps", 20))
 
         try:
-            self.output.open()
+            self.attach()
         except (OverlayError, requests.RequestException) as exc:
             log.error("Cannot attach to the overlay model: %s", exc)
             self.last_error = str(exc)
             self.write_state()
             return 1
 
-        self.renderer = Renderer(
-            self.output.width, self.output.height,
-            Theme(text=self.cfg.rgb("TextColor", (255, 255, 255)),
-                  accent=self.cfg.rgb("AccentColor", (255, 170, 0))),
-            units=self.cfg.units(),
-            radius_km=self.radius_km,
-            clock_24=self.cfg.str("ClockFormat", "12").strip() != "12")
-
         next_poll = 0.0
+        next_check = time.time() + FPPD_CHECK_SEC
         try:
             while self.running:
                 now = time.time()
@@ -215,7 +255,18 @@ class FlightMatrix:
                     else:
                         next_poll = now + self.poll_interval
 
-                self.draw(now, off_hours=not active)
+                if now >= next_check or next_check - now > FPPD_CHECK_SEC:
+                    # The second test covers the clock being set back.
+                    self.reattach_if_stale()
+                    next_check = time.time() + FPPD_CHECK_SEC
+
+                if self.attached:
+                    try:
+                        self.draw(now, off_hours=not active)
+                    except requests.RequestException as exc:
+                        # Only enabling or releasing the overlay talks to fppd.
+                        log.warning("FPP stopped answering, will reattach: %s", exc)
+                        self.attached = False
 
                 # Sleep the remainder of the frame, never a negative amount.
                 time.sleep(max(0.0, self.frame_interval - (time.time() - now)))
@@ -258,7 +309,7 @@ class FlightMatrix:
                 label = None
             frame = self.renderer.render_idle(self.idle_mode, now, label=label)
         else:
-            frame = self.renderer.render_flight(current, self.info, now)
+            frame = self.renderer.render_flight(current, self.info, now, others=self.others)
 
         try:
             self.output.push(frame)

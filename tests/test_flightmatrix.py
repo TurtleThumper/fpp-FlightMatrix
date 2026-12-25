@@ -5,8 +5,11 @@ Run from the plugin root:  python3 -m unittest discover -s tests
 
 from __future__ import annotations
 
+import hashlib
+import os
 import pathlib
 import tempfile
+import time
 import unittest
 
 import requests
@@ -16,9 +19,10 @@ from flightmatrix.aeroapi import AeroAPI, FlightInfo
 from flightmatrix.daemon import FlightMatrix
 from flightmatrix.geocode import GeocodeError
 from flightmatrix.font import FONT_4X5, FONT_5X7, FONT_LARGE, FONT_SMALL
+from flightmatrix.output import OverlayOutput
 from flightmatrix.opensky import (Aircraft, OpenSky, OpenSkyRateLimited, bearing_deg,
                                   bounding_box, haversine_km)
-from flightmatrix.render import Renderer, compass, format_altitude, scroll_offset
+from flightmatrix.render import Renderer, compass, format_altitude, plan_layout, scroll_offset
 from flightmatrix.selector import Selector, SelectorConfig
 from flightmatrix.settings import Settings
 
@@ -435,6 +439,25 @@ class TestSelector(unittest.TestCase):
         self.assertIsNotNone(self.sel.update([], now=self.t + 15))
         self.assertIsNone(self.sel.update([], now=self.t + 200))
 
+    def test_others_are_nearest_first_without_the_current(self):
+        self.sel.update([aircraft("far", 41.3), aircraft("cur", 41.05), aircraft("mid", 41.2),
+                         aircraft("out", 43.0)], now=self.t)
+        self.assertEqual(self.sel.current.icao24, "cur")
+        self.assertEqual([a.icao24 for a in self.sel.others], ["mid", "far"])
+
+    def test_others_survive_a_gap_then_clear(self):
+        self.sel.update([aircraft("aaa", 41.05), aircraft("bbb", 41.2)], now=self.t)
+        self.sel.update([], now=self.t + 15)
+        self.assertEqual([a.icao24 for a in self.sel.others], ["bbb"])
+        self.sel.update([], now=self.t + 200)
+        self.assertEqual(self.sel.others, [])
+
+    def test_others_never_repeat_the_current_after_a_gap(self):
+        self.sel.update([aircraft("aaa", 41.05), aircraft("bbb", 41.2)], now=self.t)
+        self.sel.update([aircraft("bbb", 41.2)], now=self.t + 200)
+        self.assertEqual(self.sel.current.icao24, "bbb")
+        self.assertEqual(self.sel.others, [])
+
 
 class TestAeroAPI(unittest.TestCase):
     def setUp(self):
@@ -447,6 +470,16 @@ class TestAeroAPI(unittest.TestCase):
         api = AeroAPI("key", self.dir, enabled=False)
         api._write_cache(FlightInfo("UAL99", "UA", "B739", "DEN", "SFO", found=True))
         self.assertEqual(api.lookup("UAL99").origin, "DEN")
+
+    def test_cached_never_makes_a_request(self):
+        class NoNetwork:
+            def get(self, *a, **k):
+                raise AssertionError("cached() must not hit the network")
+        api = AeroAPI("key", self.dir, session=NoNetwork())
+        self.assertFalse(api.cached("DAL1234").found)
+        api._write_cache(FlightInfo("DAL1234", origin="SLC", destination="ATL", found=True))
+        self.assertEqual(api.cached("dal1234").destination, "ATL")
+        self.assertFalse(api.cached("").found)
 
     def test_lookup_is_case_insensitive(self):
         api = AeroAPI("key", self.dir, enabled=False)
@@ -629,6 +662,255 @@ class TestRenderer(unittest.TestCase):
         r = Renderer(64, 32)
         r.render_test_pattern()
         self.assertTrue(r.canvas.to_png().startswith(b"\x89PNG\r\n\x1a\n"))
+
+
+def sample(callsign="DAL1234", distance=12.4, bearing=118.0):
+    ac = aircraft(callsign.lower(), 41.1)
+    ac.callsign, ac.distance_km, ac.bearing_deg = callsign, distance, bearing
+    ac.vertical_rate_fpm = -640
+    return ac
+
+
+INFO = FlightInfo("DAL1234", aircraft_type="B738", origin="SLC", destination="ATL", found=True)
+OTHERS = [(sample(f"SKW{3290 + i}", 15.0 + i, i * 45.0),
+           FlightInfo(f"SKW{3290 + i}", origin="SLC", destination="BOI", found=True))
+          for i in range(40)]
+P5, P10 = (64, 32), (32, 16)
+WALLS = [(cols * w, rows * h) for w, h in (P5, P10)
+         for cols in range(1, 6) for rows in range(1, 7)]
+
+
+class TestDaemonList(unittest.TestCase):
+    def test_listed_flights_never_cost_a_lookup(self):
+        looked_up = []
+
+        class Aero:
+            daily_cap = 100
+            def lookup(self, callsign):
+                looked_up.append(callsign)
+                return FlightInfo(callsign)
+            def cached(self, callsign):
+                return FlightInfo(callsign)
+            def queries_today(self):
+                return 0
+
+        class Sky:
+            def fetch(self):
+                return [aircraft("aaa", 41.10), aircraft("bbb", 41.15),
+                        aircraft("ccc", 41.20), aircraft("ddd", 41.25)]
+
+        fm = FlightMatrix(Settings({"Latitude": "41.089", "Longitude": "-112.0", "Radius": "25"}))
+        fm.aero, fm.sky, fm.renderer = Aero(), Sky(), Renderer(192, 128)
+        fm.write_state = lambda ac=None: None
+        fm.poll()
+        self.assertEqual(looked_up, ["CSaaa"])
+        # Room for two on this wall, so the third runner-up is left out.
+        self.assertEqual([ac.icao24 for ac, _ in fm.others], ["bbb", "ccc"])
+
+
+class TestFppdRestart(unittest.TestCase):
+    """Saving FPP's LED Panels page restarts fppd in place: same pid, and no
+    plugin hooks run. It comes back with the overlay off and a new buffer, so a
+    daemon that does not notice draws into nothing while reporting it is fine."""
+
+    def attached(self, uptime):
+        out = OverlayOutput("LED Panels")
+        out.uptime = uptime
+        clock = self.clock = [1000.0]
+
+        class Session:
+            def get(self, url, timeout=None):
+                if out.uptime is None:
+                    raise requests.ConnectionError("fppd is down")
+
+                class Reply:
+                    def raise_for_status(self):
+                        pass
+
+                    def json(self):
+                        return {"uptimeTotalSeconds": out.uptime}
+                return Reply()
+        out.session = Session()
+        out._monotonic = lambda: clock[0]
+        folder = pathlib.Path(tempfile.mkdtemp())
+        self.path = folder / "buffer"
+        self.path.write_bytes(b"x")
+        out._path, out._map = str(self.path), object()
+        out._inode = os.stat(self.path).st_ino
+        out._fppd_start = out._fppd_started()
+        return out
+
+    def test_steady_fppd_is_not_stale(self):
+        out = self.attached(100)
+        self.clock[0], out.uptime = 1010.0, 110
+        self.assertFalse(out.stale())
+
+    def test_restart_is_noticed(self):
+        out = self.attached(100)
+        self.clock[0], out.uptime = 1010.0, 4
+        self.assertTrue(out.stale())
+
+    def test_restart_is_noticed_even_when_uptime_has_caught_up(self):
+        out = self.attached(5)
+        self.clock[0], out.uptime = 1030.0, 12
+        self.assertTrue(out.stale())
+
+    def test_fppd_being_down_waits_for_it_to_return(self):
+        out = self.attached(100)
+        self.clock[0], out.uptime = 1010.0, None
+        self.assertFalse(out.stale())
+
+    def test_removed_buffer_is_stale(self):
+        out = self.attached(100)
+        self.path.unlink()
+        self.assertTrue(out.stale())
+
+    def daemon(self, **behaviour):
+        class Output:
+            width, height, opens, enables, fail = 64, 32, 0, 0, False
+            pushed = []
+            def open(self):
+                if self.fail:
+                    raise requests.ConnectionError("fppd is down")
+                self.opens += 1
+            def close(self):
+                pass
+            def stale(self):
+                return True
+            def enable(self):
+                self.enables += 1
+            def push(self, frame):
+                self.pushed.append(len(frame))
+        fm = FlightMatrix(Settings({"IdleMode": "clock"}))
+        fm.write_state = lambda ac=None: None
+        fm.output = Output()
+        fm.attach()
+        fm.draw(1000.0)
+        return fm
+
+    def test_daemon_reattaches_at_the_new_size_and_turns_the_overlay_back_on(self):
+        fm = self.daemon()
+        fm.output.width, fm.output.height = 192, 96
+        fm.reattach_if_stale()
+        fm.draw(1001.0)
+        self.assertEqual((fm.output.opens, fm.output.enables), (2, 2))
+        self.assertEqual(fm.output.pushed[-1], 192 * 96 * 3)
+        self.assertEqual(fm.renderer.layout.main.scale, 3)
+
+    def test_daemon_keeps_trying_while_fppd_is_down(self):
+        fm = self.daemon()
+        fm.output.fail = True
+        fm.reattach_if_stale()
+        self.assertFalse(fm.attached)
+        self.assertIn("fppd is down", fm.last_error)
+        fm.output.fail = False
+        fm.reattach_if_stale()
+        self.assertTrue(fm.attached)
+        self.assertEqual(fm.last_error, "")
+
+
+class TestSinglePanelUnchanged(unittest.TestCase):
+    """Hashes of 64x32 frames from the renderer as it was before walls could
+    scale. A single P5 panel must keep looking exactly the same."""
+
+    def check(self, frame, expected):
+        self.assertEqual(hashlib.sha256(frame).hexdigest()[:16], expected)
+
+    def test_flight(self):
+        self.check(Renderer(64, 32).render_flight(sample(), INFO, now=0.0), "77f73ea1bb68ae53")
+        # A lone panel has nowhere to list other flights.
+        self.check(Renderer(64, 32).render_flight(sample(), INFO, now=0.0, others=OTHERS),
+                   "77f73ea1bb68ae53")
+
+    def test_mid_scroll(self):
+        self.check(Renderer(64, 32).render_flight(sample(), FlightInfo("DAL1234"), now=3.0),
+                   "64c7ebc3b4351e3b")
+
+    def test_clock(self):
+        now = time.mktime((2026, 2, 1, 19, 40, 0, 0, 0, -1))
+        self.check(Renderer(64, 32, clock_24=False).render_idle("clock", now=now),
+                   "c9837f47b64b5abd")
+        self.check(Renderer(64, 32).render_idle("clock", now=now, label="OPENSKY LIMIT"),
+                   "9bf3258ee1910ae3")
+
+    def test_test_pattern(self):
+        self.check(Renderer(64, 32).render_test_pattern(), "3539453177c910ca")
+
+
+class TestWalls(unittest.TestCase):
+    def test_documented_layouts(self):
+        # wall size -> main flight scale, (list x, y, scale, rows) or None
+        for size, scale, listing in (
+                ((64, 32), 1, None), ((128, 64), 2, None), ((32, 16), 1, None),
+                ((320, 64), 2, (128, 0, 2, 4)),
+                ((192, 128), 3, (0, 96, 2, 2)),
+                ((320, 192), 5, (0, 160, 2, 2)),
+                ((160, 96), 2, (0, 64, 2, 2))):
+            with self.subTest(size=size):
+                plan = plan_layout(*size)
+                self.assertEqual(plan.main.scale, scale)
+                got = plan.listing and (plan.listing.x, plan.listing.y,
+                                        plan.listing.scale, plan.rows)
+                self.assertEqual(got, listing)
+
+    def test_blocks_stay_on_the_wall_and_apart(self):
+        for w, h in WALLS:
+            with self.subTest(size=(w, h)):
+                plan = plan_layout(w, h)
+                blocks = [plan.main] + ([plan.listing] if plan.listing else [])
+                for b in blocks:
+                    self.assertLessEqual(b.x + b.width * b.scale, w)
+                    self.assertLessEqual(b.y + b.height * b.scale, h)
+                if plan.listing:
+                    m = plan.main
+                    self.assertTrue(plan.listing.x >= m.x + m.width * m.scale
+                                    or plan.listing.y >= m.y + m.height * m.scale)
+                    self.assertGreaterEqual(plan.rows, 2)
+
+    def test_every_wall_renders(self):
+        for w, h in WALLS:
+            with self.subTest(size=(w, h)):
+                r = Renderer(w, h)
+                for frame in (r.render_flight(sample(), INFO, now=3.0, others=OTHERS),
+                              r.render_idle("clock", now=1770000000, label="OPENSKY LIMIT"),
+                              r.render_test_pattern()):
+                    self.assertEqual(len(frame), w * h * 3)
+                    self.assertTrue(any(frame))
+
+    def test_main_block_is_a_clean_enlargement(self):
+        # Every pixel of a 2x2 P5 wall is the 64x32 frame's pixel, doubled.
+        small = Renderer(64, 32).render_flight(sample(), INFO, now=0.0)
+        big = Renderer(128, 64).render_flight(sample(), INFO, now=0.0)
+        for y in range(64):
+            for x in range(128):
+                i, j = (y * 128 + x) * 3, (y // 2 * 64 + x // 2) * 3
+                self.assertEqual(big[i:i + 3], small[j:j + 3])
+
+    def test_list_draws_only_in_its_own_area(self):
+        for w, h in WALLS:
+            plan = plan_layout(w, h)
+            if not plan.listing:
+                continue
+            with self.subTest(size=(w, h)):
+                r = Renderer(w, h)
+                without = r.render_flight(sample(), INFO, now=0.0)
+                with_list = r.render_flight(sample(), INFO, now=0.0, others=OTHERS)
+                self.assertNotEqual(without, with_list)
+                m = plan.main
+                for y in range(m.height * m.scale):
+                    i, n = y * w * 3, m.width * m.scale * 3
+                    self.assertEqual(without[i:i + n], with_list[i:i + n])
+
+    def test_unchanged_frame_is_not_redrawn(self):
+        r = Renderer(320, 192)
+        first = r.render_flight(sample(), INFO, now=0.0, others=OTHERS)
+        self.assertIs(r.render_flight(sample(), INFO, now=0.05, others=OTHERS), first)
+        self.assertIsNot(r.render_idle("blank", now=0.1), first)
+
+    def test_short_panel_scrolls_the_details_into_one_line(self):
+        r = Renderer(32, 16)
+        frames = {r.render_flight(sample(), INFO, now=t / 4) for t in range(80)}
+        self.assertGreater(len(frames), 10)
 
 
 if __name__ == "__main__":
