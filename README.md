@@ -88,9 +88,8 @@ needs, for example 3x3, 4x4 and 5x5 P5 or 5x6 P10. Walls with no width to spare,
 and 5x6 P5, do not show one. Turn logos off with **Show airline logos** on the Setup page.
 
 Logos are matched on the airline code in the callsign, so they need no AeroAPI key and cost no
-lookups. They are the airlines' trademarks and are not part of this repo or its license: each FPP
-downloads a logo from [Jxck-S/airline-logos](https://github.com/Jxck-S/airline-logos) the first
-time it sees that airline, then keeps it. Logos too dark to see on a black panel are brightened.
+lookups. About 1,400 airlines are included in `logos/`. **They are the trademarks of their airlines
+and are not covered by this repo's license**; see `logos/README.md`. Logos too dark to see on a black panel are brightened.
 Logos that are mostly a name (SkyWest, jetBlue) get a wider space than symbols, so they stay
 readable.
 
@@ -196,7 +195,7 @@ python3 -m flightmatrix.render --dump /tmp/frame.png
 python3 -m flightmatrix.render --dump /tmp/scrolled.png --seconds 3
 python3 -m flightmatrix.render --dump /tmp/wall.png --width 320 --height 192
 
-# offline test suite, 122 tests, no network and no FPP
+# offline test suite, 123 tests, no network and no FPP
 python3 -m unittest discover -s tests -t .
 ```
 
@@ -289,12 +288,13 @@ flightmatrix/auth.py        OpenSky OAuth2 tokens
 flightmatrix/opensky.py     state vectors; swap this module for a dump1090 feed later
 flightmatrix/selector.py    which aircraft to show, with hysteresis
 flightmatrix/aeroapi.py     AeroAPI with disk cache and daily cap
-flightmatrix/logos.py       airline logos: download, stdlib PNG reader, shrink, cache
+flightmatrix/logos.py       airline logos: stdlib PNG reader, shrink, cache
+logos/                      the logo files, by ICAO airline code; not under this license
 flightmatrix/font.py        the bitmap fonts and bearing arrows
 flightmatrix/render.py      frame composition, stdlib only
 flightmatrix/output.py      the shared-memory writer
 flightmatrix/daemon.py      the loop; writes its own pid file
-tests/                    offline tests (122)
+tests/                    offline tests (123)
 ```
 
 ## FPP compatibility notes

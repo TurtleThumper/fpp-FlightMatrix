@@ -111,8 +111,7 @@ These appear when the idle mode is set to show a clock.
 
 - Only walls with spare width show a logo. 3x3 P5 does; a single panel, 2x2, 3x4 and 5x6 P5 do not.
 - Private aircraft have no airline, and some airlines are not in the collection.
-- The first time an airline appears, its logo takes a moment to download. If that fails, it is
-  tried again after about 10 minutes. The log says why.
+- The first time an airline appears, its logo can take a second to show.
 - Check that **Show airline logos** is ticked on the Setup page, then press **Restart**.
 
 ### No flights at all

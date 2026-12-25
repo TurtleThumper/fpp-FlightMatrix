@@ -40,8 +40,8 @@ yours.</p>
 With AeroAPI on, listed flights are looked up as well, within the same cache and daily cap.</p>
 
 <h3>Airline logos</h3>
-<p>Walls with spare width, such as 3 wide by 3 tall, show the main flight's airline logo. Each one is
-downloaded the first time its airline appears, then kept. Logos belong to their airlines.</p>
+<p>Walls with spare width, such as 3 wide by 3 tall, show the main flight's airline logo.
+Logos are the trademarks of their airlines and are used only to identify flights.</p>
 
 <h3>Panel preview</h3>
 <p><b>FlightMatrix - Status</b> shows the panel as FPP is driving it, refreshed every 10 seconds.</p>

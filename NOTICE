@@ -10,3 +10,7 @@ project is used or derived here; the two share the concept and the choice of dat
 sources (OpenSky Network and FlightAware AeroAPI), nothing more. TheFlightWall is
 firmware for chained WS2812 panels on a single data line; this is an FPP plugin
 that writes into a Pixel Overlay Model on a HUB75 matrix.
+
+The airline logos in logos/ are the trademarks and property of their respective
+airlines. They are included only to identify flights, are not licensed under the
+Apache License, and imply no affiliation or endorsement. See logos/README.md.

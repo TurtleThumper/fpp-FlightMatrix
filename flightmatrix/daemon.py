@@ -90,9 +90,9 @@ class FlightMatrix:
         # Runners-up for walls with room to list them.
         self.others: list[tuple[Aircraft, FlightInfo]] = []
         self.pending_lookups: list[str] = []
-        self.logos = Logos(cache_dir(), enabled=cfg.bool("ShowLogos", True), session=self.session)
+        self.logos = Logos(cache_dir(), enabled=cfg.bool("ShowLogos", True))
         self.logo: Logo | None = None
-        self.pending_logo = ""  # airline code still to download
+        self.pending_logo = ""  # airline code still to prepare
         self.last_poll: float = 0.0
         self.last_error: str = ""
         self.overlay_enabled = False
@@ -188,19 +188,19 @@ class FlightMatrix:
         self.write_state(current)
 
     def _pick_logo(self) -> None:
-        """Use the main flight's logo if we have it, otherwise queue a download."""
+        """Use the main flight's logo if we have it, otherwise queue it."""
         self.logo, self.pending_logo = None, ""
         space = self.renderer.layout.logo_space if self.renderer else None
         if space is None or self.selector.current is None:
             return
         code = airline_code(self.selector.current.callsign)
         self.logo = self.logos.cached(code, space)
-        if self.logos.needs_fetch(code, space):
+        if self.logos.needs_load(code, space):
             self.pending_logo = code
 
-    def fetch_logo(self) -> None:
+    def load_logo(self) -> None:
         code, self.pending_logo = self.pending_logo, ""
-        self.logo = self.logos.fetch(code, self.renderer.layout.logo_space)
+        self.logo = self.logos.load(code, self.renderer.layout.logo_space)
 
     def _list_others(self) -> None:
         # Show what is cached now and queue the rest. The main flight has already
@@ -297,7 +297,7 @@ class FlightMatrix:
                     self.look_up_next()
                     last_lookup = time.monotonic()
                 elif self.pending_logo:
-                    self.fetch_logo()
+                    self.load_logo()
 
                 if now >= next_check or next_check - now > FPPD_CHECK_SEC:
                     # The second test covers the clock being set back.

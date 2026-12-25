@@ -129,8 +129,8 @@ $unitLabel = $currentUnits === "km" ? "kilometers" : "miles";
 <p>Accent color (hex): <?php PrintSettingTextSaved("AccentColor", 0, 0, 7, 7, "fpp-FlightMatrix", "#FFAA00"); ?>
    Text color (hex): <?php PrintSettingTextSaved("TextColor", 0, 0, 7, 7, "fpp-FlightMatrix", "#FFFFFF"); ?></p>
 <p><?php PrintSettingCheckbox("Show airline logos", "ShowLogos", 0, 0, "1", "0", "fpp-FlightMatrix", "", "1"); ?><br />
-   Shown beside the main flight on walls with room for one, such as 3 wide x 3 tall. Each logo is
-   downloaded the first time its airline appears, then kept. Takes effect on Restart.</p>
+   Shown beside the main flight on walls with room for one, such as 3 wide x 3 tall.
+   Takes effect on Restart.</p>
 <p>When no aircraft is in range: <?php PrintSettingSelect("IdleMode", "IdleMode", 0, 0, "blank", $idleModes, "fpp-FlightMatrix"); ?></p>
 <p>Clock format: <?php PrintSettingSelect("ClockFormat", "ClockFormat", 0, 0, "12", $clockFormats, "fpp-FlightMatrix"); ?><br />
    Used by the clock idle mode. Takes effect on Restart.</p>

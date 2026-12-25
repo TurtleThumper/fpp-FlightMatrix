@@ -23,7 +23,7 @@ from flightmatrix.daemon import FlightMatrix
 from flightmatrix.geocode import GeocodeError
 from flightmatrix.font import FONT_4X5, FONT_5X7, FONT_LARGE, FONT_SMALL
 from flightmatrix.output import OverlayOutput
-from flightmatrix.logos import Logo, Logos, _fit, _over_black, decode_png
+from flightmatrix.logos import LOGO_DIR, Logo, Logos, _fit, _over_black, decode_png, prepare
 from flightmatrix.opensky import (Aircraft, OpenSky, OpenSkyRateLimited, bearing_deg,
                                   bounding_box, haversine_km)
 from flightmatrix.render import Renderer, airline_code, compass, format_altitude, plan_layout, scroll_offset
@@ -1002,65 +1002,59 @@ SPACE = plan_layout(192, 96).logo_space
 class TestLogos(unittest.TestCase):
     RED = png(2, 2, 2, [b"\x00" + b"\xff\x00\x00" * 2] * 2)
 
-    def logos(self, status=200, content=None, error=None, **kwargs):
-        self.calls = calls = []
+    def setUp(self):
+        self.source = pathlib.Path(tempfile.mkdtemp())
+        self.cache = pathlib.Path(tempfile.mkdtemp())
 
-        class Session:
-            def get(self, url, timeout=None):
-                calls.append(url)
-                if error:
-                    raise error
+    def logos(self, enabled=True, **files):
+        for code, data in files.items():
+            (self.source / f"{code}.png").write_bytes(data)
+        return Logos(self.cache, enabled=enabled, source=self.source)
 
-                class Reply:
-                    status_code = status
-
-                    def raise_for_status(self):
-                        if status >= 400:
-                            raise requests.HTTPError(str(status))
-                Reply.content = content if content is not None else TestLogos.RED
-                return Reply()
-        self.dir = getattr(self, "dir", None) or pathlib.Path(tempfile.mkdtemp())
-        return Logos(self.dir, session=Session(), **kwargs)
-
-    def test_downloaded_once_then_kept(self):
-        logos = self.logos()
+    def test_prepared_once_then_kept(self):
+        logos = self.logos(DAL=self.RED)
         self.assertIsNone(logos.cached("DAL", SPACE))
-        self.assertTrue(logos.needs_fetch("DAL", SPACE))
-        self.assertEqual(logos.fetch("DAL", SPACE), Logo(b"\xff\x00\x00" * 1600))
-        self.assertFalse(logos.needs_fetch("DAL", SPACE))
+        self.assertTrue(logos.needs_load("DAL", SPACE))
+        self.assertEqual(logos.load("DAL", SPACE), Logo(b"\xff\x00\x00" * 1600))
+        self.assertFalse(logos.needs_load("DAL", SPACE))
         # A new daemon finds it on disk.
-        again = self.logos(error=AssertionError("must not download"))
-        self.assertEqual(again.cached("DAL", SPACE), Logo(b"\xff\x00\x00" * 1600))
+        self.assertEqual(self.logos().cached("DAL", SPACE), Logo(b"\xff\x00\x00" * 1600))
 
-    def test_missing_logo_is_remembered(self):
-        self.assertIsNone(self.logos(status=404).fetch("ZZZ", SPACE))
-        self.assertFalse(self.logos().needs_fetch("ZZZ", SPACE))
+    def test_airline_without_a_logo(self):
+        self.assertFalse(self.logos().needs_load("ZZZ", SPACE))
 
-    def test_failures_wait_but_are_not_remembered(self):
-        for kwargs in ({"status": 503}, {"content": b"<html>"},
-                       {"error": requests.ConnectionError("down")}):
-            logos = self.logos(**kwargs)
-            self.assertIsNone(logos.fetch("DAL", SPACE))
-            self.assertFalse(logos.needs_fetch("DAL", SPACE))
-            self.assertTrue(self.logos().needs_fetch("DAL", SPACE))
+    def test_unreadable_logo_is_not_tried_again_and_again(self):
+        logos = self.logos(DAL=b"<html>")
+        self.assertIsNone(logos.load("DAL", SPACE))
+        self.assertFalse(logos.needs_load("DAL", SPACE))
 
-    def test_only_airline_codes_become_urls_or_paths(self):
+    def test_only_airline_codes_become_paths(self):
+        (self.source / "N35.png").write_bytes(self.RED)
         for code in ("", "../", "dal", "DALX", "N35", "DAL\n"):
-            self.assertFalse(self.logos().needs_fetch(code, SPACE), code)
+            self.assertFalse(self.logos().needs_load(code, SPACE), code)
         self.assertEqual([airline_code(c) for c in ("DAL1234", "SKW3291 ", "N355TH", "")],
                          ["DAL", "SKW", "", ""])
 
     def test_turned_off(self):
-        self.assertFalse(self.logos(enabled=False).needs_fetch("DAL", SPACE))
+        self.assertFalse(self.logos(enabled=False, DAL=self.RED).needs_load("DAL", SPACE))
+
+    @unittest.skipUnless(LOGO_DIR.is_dir(), "logos ship in the published repo only")
+    def test_shipped_logos_are_readable(self):
+        files = sorted(LOGO_DIR.glob("*.png"))
+        self.assertGreater(len(files), 1000)
+        for path in files:
+            self.assertRegex(path.name, r"^[A-Z]{3}\.png$")
+        for path in files[::60]:
+            prepare(path.read_bytes(), SPACE)
 
     def test_name_logos_also_get_a_wide_version(self):
         name = png(8, 2, 2, [b"\x00" + b"\xff\x00\x00" * 8] * 2)
-        logo = self.logos(content=name).fetch("QXE", SPACE)
+        logo = self.logos(QXE=name).load("QXE", SPACE)
         self.assertEqual((len(logo.square), len(logo.wide)), (40 * 40 * 3, 84 * 28 * 3))
         # Survives the trip to disk, replacing what an older plugin left there.
-        old = self.dir / "logos" / "QXE-40-v1.rgb"
+        old = self.cache / "logos" / "QXE-40-v1.rgb"
         old.write_bytes(b"old")
-        self.logos(content=name).fetch("QXE", SPACE)
+        self.logos().load("QXE", SPACE)
         self.assertFalse(old.exists())
         self.assertEqual(self.logos().cached("QXE", SPACE), logo)
 
@@ -1134,16 +1128,18 @@ class TestLogoOnTheWall(unittest.TestCase):
         self.assertEqual(r.render_flight(sample(), INFO, now=0.0, logo=Logo(b"abc", b"def")),
                          r.render_flight(sample(), INFO, now=0.0))
 
-    def test_daemon_fetches_then_shows_the_main_flights_logo(self):
+    def test_daemon_prepares_then_shows_the_main_flights_logo(self):
         fm = FlightMatrix(Settings({}))
         fm.renderer = Renderer(192, 96)
         fm.selector.current = sample("DAL503")
         fm.logos = Logos(pathlib.Path(tempfile.mkdtemp()))
-        fm.logos.fetch = lambda code, space: f"{code}{space.size}"
+        fm.logos.needs_load = lambda code, space: True
+        fm.logos.load = lambda code, space: f"{code}{space.size}"
         fm._pick_logo()
         self.assertEqual((fm.logo, fm.pending_logo), (None, "DAL"))
-        fm.fetch_logo()
+        fm.load_logo()
         self.assertEqual((fm.logo, fm.pending_logo), ("DAL40", ""))
+        fm.logos.needs_load = Logos(pathlib.Path(tempfile.mkdtemp())).needs_load
         fm.selector.current = sample("N355TH")
         fm._pick_logo()
         self.assertEqual((fm.logo, fm.pending_logo), (None, ""))

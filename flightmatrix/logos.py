@@ -1,10 +1,8 @@
-"""Airline logos, fetched once per airline and shrunk to fit the wall.
+"""Airline logos, read from logos/ and shrunk to fit the wall.
 
-The logos are the airlines' trademarks, so none ship with the plugin. Each FPP
-downloads a logo the first time it sees that airline and keeps it.
-
-There is no Pillow here (see render.py), so this carries just enough PNG to read
-these files. The slow part runs once per airline and size; the result is cached.
+The files belong to their airlines; see logos/README.md. There is no Pillow here
+(see render.py), so this carries just enough PNG to read them. The slow part runs
+once per airline and wall size; the result is cached.
 """
 
 from __future__ import annotations
@@ -12,24 +10,13 @@ from __future__ import annotations
 import logging
 import re
 import struct
-import time
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
-import requests
+LOGO_DIR = Path(__file__).resolve().parent.parent / "logos"
 
-# Pinned to a commit, so what gets displayed cannot change underneath us.
-LOGO_URL = ("https://raw.githubusercontent.com/Jxck-S/airline-logos/"
-            "e0b218991caef4832e0db911136173e8eead942a/flightaware_logos/{code}.png")
-
-# An airline with no logo is asked about again after a month, a failed download
-# after ten minutes.
-MISS_TTL_SEC = 30 * 86400
-RETRY_SEC = 600
-
-# These files are about 90x90 and a few KB. Anything far bigger is not a logo.
-MAX_FILE_BYTES = 300_000
+# The files are about 90x90. Anything far bigger is not a logo.
 MAX_SIDE = 512
 
 # A logo that is dark with next to nothing bright in it is lost on a black panel,
@@ -252,20 +239,19 @@ def prepare(data: bytes, space: LogoSpace) -> Logo:
 
 
 class Logos:
-    def __init__(self, cache_dir: Path, enabled: bool = True,
-                 session: requests.Session | None = None):
+    def __init__(self, cache_dir: Path, enabled: bool = True, source: Path = LOGO_DIR):
         self.dir = cache_dir / "logos"
         self.enabled = enabled
-        self.session = session or requests.Session()
+        self.source = source
         self._ready: dict[tuple[str, LogoSpace], Logo] = {}
-        self._retry_at: dict[str, float] = {}
+        self._failed: set[str] = set()
 
     def _path(self, code: str, space: LogoSpace) -> Path:
         return self.dir / (f"{code}-{space.size}-{space.wide_w}x{space.wide_h}"
                            f"-v{CACHE_VERSION}.rgb")
 
     def cached(self, code: str, space: LogoSpace) -> Logo | None:
-        """The logo if it is ready to draw. Never downloads."""
+        """The logo if it is ready to draw, without the slow work."""
         if not self.enabled or not _CODE.fullmatch(code or ""):
             return None
         if (code, space) not in self._ready:
@@ -280,36 +266,24 @@ class Logos:
             self._ready[code, space] = Logo(data[:square], data[square:] or None)
         return self._ready[code, space]
 
-    def needs_fetch(self, code: str, space: LogoSpace) -> bool:
-        if not self.enabled or not _CODE.fullmatch(code or "") or self.cached(code, space):
-            return False
-        if time.monotonic() < self._retry_at.get(code, 0.0):
-            return False
-        try:
-            return time.time() - (self.dir / f"{code}.none").stat().st_mtime > MISS_TTL_SEC
-        except OSError:
-            return True
+    def needs_load(self, code: str, space: LogoSpace) -> bool:
+        """Whether there is a logo that still has to be prepared for this wall."""
+        return (self.enabled and bool(_CODE.fullmatch(code or "")) and code not in self._failed
+                and self.cached(code, space) is None
+                and (self.source / f"{code}.png").is_file())
 
-    def fetch(self, code: str, space: LogoSpace) -> Logo | None:
-        """Download and prepare one logo. Failing only means no logo."""
-        self._retry_at[code] = time.monotonic() + RETRY_SEC
+    def load(self, code: str, space: LogoSpace) -> Logo | None:
+        """Prepare one logo and cache it. Failing only means no logo."""
         try:
-            self.dir.mkdir(parents=True, exist_ok=True)
-            resp = self.session.get(LOGO_URL.format(code=code), timeout=10)
-            if resp.status_code == 404:
-                (self.dir / f"{code}.none").touch()
-                log.info("No logo for %s", code)
-                return None
-            resp.raise_for_status()
-            if len(resp.content) > MAX_FILE_BYTES:
-                raise ValueError("file is too big")
-            logo = prepare(resp.content, space)
-        except (requests.RequestException, OSError, ValueError) as exc:
-            log.warning("Could not get the logo for %s: %s", code, exc)
+            logo = prepare((self.source / f"{code}.png").read_bytes(), space)
+        except (OSError, ValueError) as exc:
+            log.warning("Could not read the logo for %s: %s", code, exc)
+            self._failed.add(code)
             return None
 
         self._ready[code, space] = logo
         try:
+            self.dir.mkdir(parents=True, exist_ok=True)
             path = self._path(code, space)
             tmp = path.with_suffix(".tmp")
             tmp.write_bytes(logo.square + (logo.wide or b""))
@@ -319,5 +293,5 @@ class Logos:
             tmp.replace(path)
         except OSError as exc:
             log.warning("Could not save the logo for %s: %s", code, exc)
-        log.info("Got the logo for %s", code)
+        log.info("Prepared the logo for %s", code)
         return logo
