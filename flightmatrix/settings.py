@@ -36,6 +36,7 @@ DEFAULTS = {
     "Brightness": "100",
     "AccentColor": "#FFAA00",
     "TextColor": "#FFFFFF",
+    "ShowLogos": "1",
     "IdleMode": "blank",
     "ClockFormat": "12",
     "OpenSkyClientId": "",

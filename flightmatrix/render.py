@@ -117,6 +117,13 @@ class Canvas:
             cx += advance
         return cx
 
+    def image(self, x: int, y: int, size: int, rgb: bytes) -> None:
+        """Copy in a square RGB image, which must fit on the canvas."""
+        line = size * 3
+        for row in range(size):
+            i = ((y + row) * self.width + x) * 3
+            self.buf[i:i + line] = rgb[row * line:(row + 1) * line]
+
     def to_png(self) -> bytes:
         """Encode as a PNG. Debugging only."""
         raw = bytearray()
@@ -147,6 +154,12 @@ def scroll_offset(text: str, font: BitmapFont, window_px: int, now: float) -> in
     if phase < SCROLL_PAUSE_SEC:
         return 0
     return int((phase - SCROLL_PAUSE_SEC) * SCROLL_PX_PER_SEC) % cycle_px
+
+
+def airline_code(callsign: str) -> str:
+    """The ICAO airline code in a callsign (DAL1234 -> DAL), or "" without one."""
+    m = AIRLINE_CALLSIGN.match(callsign.strip())
+    return m.group(1) if m else ""
 
 
 def compass(bearing: float) -> str:
@@ -184,9 +197,22 @@ class Layout:
     listing: Block | None = None
     rows: int = 0  # how many other flights the listing has room for
 
+    @property
+    def logo_size(self) -> int:
+        """Side in pixels of the airline logo at the main flight's top right, or 0.
+
+        It sits above the bearing arrow, and only in width beyond the 64 columns
+        the text is designed for, so a logo never makes a line scroll that would
+        fit without one on a single panel."""
+        spare = (self.main.width - BASE_W) * self.main.scale - LOGO_GAP
+        size = min(spare, 20 * self.main.scale)
+        return size if size >= LOGO_MIN and self.main.height >= BASE_H else 0
+
 
 # The main flight is designed on this grid and enlarged in whole steps.
 BASE_W, BASE_H = 64, 32
+# Logos smaller than this are unreadable. The gap keeps text off them.
+LOGO_MIN, LOGO_GAP = 24, 4
 # List rows are 5px text plus a 2px gap.
 LIST_PITCH = 7
 LIST_MIN_ROWS = 2
@@ -367,24 +393,39 @@ class Renderer:
         return f"{self._distance(ac.distance_km)} {ac.velocity_kt:.0f}KT"
 
     def render_flight(self, ac: Aircraft, info: FlightInfo, now: float | None = None,
-                      others: Sequence[tuple[Aircraft, FlightInfo]] = ()) -> bytes:
+                      others: Sequence[tuple[Aircraft, FlightInfo]] = (),
+                      logo: bytes | None = None) -> bytes:
+        """logo is layout.logo_size squared RGB, or None to leave the space black."""
         now = now if now is not None else time.time()
         ops: list = []
-        self._draw_main(View(ops, self.layout.main), ac, info, now)
+        size = self.layout.logo_size
+        if not size or logo is None or len(logo) != size * size * 3:
+            size = 0
+        self._draw_main(View(ops, self.layout.main), ac, info, now, size)
+        if size:
+            main = self.layout.main
+            ops.append(("image", main.x + main.width * main.scale - size, main.y, size, logo))
         if self.layout.listing and others:
             self._draw_list(View(ops, self.layout.listing), others[:self.layout.rows], now)
         return self._paint(ops)
 
-    def _draw_main(self, v: View, ac: Aircraft, info: FlightInfo, now: float) -> None:
-        v.scrolled(0, self._headline(ac, info), FONT_LARGE, self.theme.accent, now)
+    def _draw_main(self, v: View, ac: Aircraft, info: FlightInfo, now: float,
+                   logo_size: int = 0) -> None:
+        # Rows beside the logo end short of it.
+        beside = v.width
+        if logo_size:
+            beside = (v.width * v.block.scale - logo_size - LOGO_GAP) // v.block.scale
+        v.scrolled(0, self._headline(ac, info), FONT_LARGE, self.theme.accent, now, window=beside)
 
         if v.height < self._row(2) + FONT_SMALL.height:
             line = "  ".join((self._route(ac, info), self._detail(ac, info), self._stats(ac)))
             v.scrolled(self._row(0), line, FONT_SMALL, self.theme.text, now)
             return
 
-        v.scrolled(self._row(0), self._route(ac, info), FONT_SMALL, self.theme.text, now)
-        v.scrolled(self._row(1), self._detail(ac, info), FONT_SMALL, self.theme.text, now)
+        v.scrolled(self._row(0), self._route(ac, info), FONT_SMALL, self.theme.text, now,
+                   window=beside)
+        v.scrolled(self._row(1), self._detail(ac, info), FONT_SMALL, self.theme.text, now,
+                   window=beside)
 
         # The stats row keeps the right-hand 6px clear for the bearing arrow, so
         # it gets a narrower scroll window than the rows above it.

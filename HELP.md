@@ -20,6 +20,7 @@ The log is `plugin-fpp-FlightMatrix.log`, in FPP's File Manager under Logs.
 | Panels in the wrong order or upside down | [Panels in the wrong place](#panels-in-the-wrong-place) |
 | `CHECK CLOCK`, `OPENSKY LIMIT`, `OFF HOURS`, `NO TRAFFIC` | [Messages on the panel](#messages-on-the-panel) |
 | Flights without a route | [Missing routes](#missing-routes) |
+| No airline logo | [Missing logos](#missing-logos) |
 | "FPPOS upgraded, plugins must be reinstalled" | [After an FPP OS upgrade](#after-an-fpp-os-upgrade) |
 
 ## Panel problems
@@ -105,6 +106,14 @@ These appear when the idle mode is set to show a clock.
 - Once the daily lookup cap is reached, new flights show no route until midnight.
 - On walls that list nearby flights, routes fill in one per second. A narrow list has no room for
   them.
+
+### Missing logos
+
+- Only walls with spare width show a logo. 3x3 P5 does; a single panel, 2x2, 3x4 and 5x6 P5 do not.
+- Private aircraft have no airline, and some airlines are not in the collection.
+- The first time an airline appears, its logo takes a moment to download. If that fails, it is
+  tried again after about 10 minutes. The log says why.
+- Check that **Show airline logos** is ticked on the Setup page, then press **Restart**.
 
 ### No flights at all
 

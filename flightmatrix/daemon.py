@@ -19,9 +19,10 @@ import requests
 
 from .aeroapi import AeroAPI, FlightInfo
 from .auth import OpenSkyAuth
+from .logos import Logos
 from .opensky import Aircraft, OpenSky, OpenSkyRateLimited
 from .output import OverlayError, OverlayOutput
-from .render import Renderer, Theme
+from .render import Renderer, Theme, airline_code
 from .selector import Selector, SelectorConfig
 from .settings import KM_PER_MILE, Settings, cache_dir, log_dir, pid_file, state_file
 
@@ -89,6 +90,9 @@ class FlightMatrix:
         # Runners-up for walls with room to list them.
         self.others: list[tuple[Aircraft, FlightInfo]] = []
         self.pending_lookups: list[str] = []
+        self.logos = Logos(cache_dir(), enabled=cfg.bool("ShowLogos", True), session=self.session)
+        self.logo: bytes | None = None
+        self.pending_logo = ""  # airline code still to download
         self.last_poll: float = 0.0
         self.last_error: str = ""
         self.overlay_enabled = False
@@ -180,7 +184,23 @@ class FlightMatrix:
             self.info = self.aero.lookup(current.callsign)
 
         self._list_others()
+        self._pick_logo()
         self.write_state(current)
+
+    def _pick_logo(self) -> None:
+        """Use the main flight's logo if we have it, otherwise queue a download."""
+        self.logo, self.pending_logo = None, ""
+        size = self.renderer.layout.logo_size if self.renderer else 0
+        if not size or self.selector.current is None:
+            return
+        code = airline_code(self.selector.current.callsign)
+        self.logo = self.logos.cached(code, size)
+        if self.logos.needs_fetch(code, size):
+            self.pending_logo = code
+
+    def fetch_logo(self) -> None:
+        code, self.pending_logo = self.pending_logo, ""
+        self.logo = self.logos.fetch(code, self.renderer.layout.logo_size)
 
     def _list_others(self) -> None:
         # Show what is cached now and queue the rest. The main flight has already
@@ -216,6 +236,7 @@ class FlightMatrix:
         log.info("Wall is %dx%d: main flight at %dx, room to list %d more",
                  self.output.width, self.output.height, layout.main.scale, layout.rows)
         self._list_others()
+        self._pick_logo()
         self.overlay_enabled = False
         self.attached = True
 
@@ -275,6 +296,8 @@ class FlightMatrix:
                 if self.pending_lookups and time.monotonic() - last_lookup >= LIST_LOOKUP_SEC:
                     self.look_up_next()
                     last_lookup = time.monotonic()
+                elif self.pending_logo:
+                    self.fetch_logo()
 
                 if now >= next_check or next_check - now > FPPD_CHECK_SEC:
                     # The second test covers the clock being set back.
@@ -330,7 +353,8 @@ class FlightMatrix:
                 label = None
             frame = self.renderer.render_idle(self.idle_mode, now, label=label)
         else:
-            frame = self.renderer.render_flight(current, self.info, now, others=self.others)
+            frame = self.renderer.render_flight(current, self.info, now, others=self.others,
+                                                logo=self.logo)
 
         try:
             self.output.push(frame)

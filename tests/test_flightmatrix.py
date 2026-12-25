@@ -12,6 +12,9 @@ import tempfile
 import time
 import unittest
 
+import struct
+import zlib
+
 import requests
 
 from flightmatrix import geocode
@@ -20,9 +23,10 @@ from flightmatrix.daemon import FlightMatrix
 from flightmatrix.geocode import GeocodeError
 from flightmatrix.font import FONT_4X5, FONT_5X7, FONT_LARGE, FONT_SMALL
 from flightmatrix.output import OverlayOutput
+from flightmatrix.logos import Logos, decode_png, shrink
 from flightmatrix.opensky import (Aircraft, OpenSky, OpenSkyRateLimited, bearing_deg,
                                   bounding_box, haversine_km)
-from flightmatrix.render import Renderer, compass, format_altitude, plan_layout, scroll_offset
+from flightmatrix.render import Renderer, airline_code, compass, format_altitude, plan_layout, scroll_offset
 from flightmatrix.selector import Selector, SelectorConfig
 from flightmatrix.settings import Settings
 
@@ -957,6 +961,164 @@ class TestWalls(unittest.TestCase):
         r = Renderer(32, 16)
         frames = {r.render_flight(sample(), INFO, now=t / 4) for t in range(80)}
         self.assertGreater(len(frames), 10)
+
+
+def png(width, height, kind, rows, depth=8, extra=b""):
+    """A PNG from raw rows, each already starting with its filter byte."""
+    def chunk(tag, data):
+        return (struct.pack(">I", len(data)) + tag + data
+                + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, depth, kind, 0, 0, 0))
+            + b"".join(chunk(t, d) for t, d in (extra or []))
+            + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b""))
+
+
+class TestPng(unittest.TestCase):
+    def test_palette_with_transparency(self):
+        data = png(4, 1, 3, [b"\x00\x1b"], depth=2, extra=[
+            (b"PLTE", bytes((1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))), (b"tRNS", b"\x00\x80")])
+        self.assertEqual(decode_png(data)[2],
+                         [(1, 2, 3, 0), (4, 5, 6, 128), (7, 8, 9, 255), (10, 11, 12, 255)])
+
+    def test_every_filter_undoes_to_the_same_row(self):
+        # Two grey rows of 10 20 30, the second stored with each filter in turn.
+        first = bytes((0, 10, 20, 30))
+        for second in ((0, 10, 20, 30), (1, 10, 10, 10), (2, 0, 0, 0), (3, 5, 5, 5), (4, 0, 0, 0)):
+            pixels = decode_png(png(3, 2, 0, [first, bytes(second)]))[2]
+            self.assertEqual([q[0] for q in pixels[3:]], [10, 20, 30], second)
+
+    def test_junk_is_refused(self):
+        good = png(3, 1, 0, [b"\x00\x01\x02\x03"])
+        for bad in (b"", b"<html>503</html>", good[:30], good[:-30], png(9999, 1, 0, [b"\x00"]),
+                    png(1, 1, 3, [b"\x00\x05"], extra=[(b"PLTE", b"\x01\x02\x03")])):
+            with self.assertRaises(ValueError):
+                decode_png(bad)
+
+
+class TestLogos(unittest.TestCase):
+    RED = png(2, 2, 2, [b"\x00" + b"\xff\x00\x00" * 2] * 2)
+
+    def logos(self, status=200, content=None, error=None, **kwargs):
+        self.calls = calls = []
+
+        class Session:
+            def get(self, url, timeout=None):
+                calls.append(url)
+                if error:
+                    raise error
+
+                class Reply:
+                    status_code = status
+
+                    def raise_for_status(self):
+                        if status >= 400:
+                            raise requests.HTTPError(str(status))
+                Reply.content = content if content is not None else TestLogos.RED
+                return Reply()
+        self.dir = getattr(self, "dir", None) or pathlib.Path(tempfile.mkdtemp())
+        return Logos(self.dir, session=Session(), **kwargs)
+
+    def test_downloaded_once_then_kept(self):
+        logos = self.logos()
+        self.assertIsNone(logos.cached("DAL", 40))
+        self.assertTrue(logos.needs_fetch("DAL", 40))
+        self.assertEqual(logos.fetch("DAL", 40), b"\xff\x00\x00" * 1600)
+        self.assertFalse(logos.needs_fetch("DAL", 40))
+        # A new daemon finds it on disk.
+        again = self.logos(error=AssertionError("must not download"))
+        self.assertEqual(len(again.cached("DAL", 40)), 4800)
+
+    def test_missing_logo_is_remembered(self):
+        self.assertIsNone(self.logos(status=404).fetch("ZZZ", 40))
+        self.assertFalse(self.logos().needs_fetch("ZZZ", 40))
+
+    def test_failures_wait_but_are_not_remembered(self):
+        for kwargs in ({"status": 503}, {"content": b"<html>"},
+                       {"error": requests.ConnectionError("down")}):
+            logos = self.logos(**kwargs)
+            self.assertIsNone(logos.fetch("DAL", 40))
+            self.assertFalse(logos.needs_fetch("DAL", 40))
+            self.assertTrue(self.logos().needs_fetch("DAL", 40))
+
+    def test_only_airline_codes_become_urls_or_paths(self):
+        for code in ("", "../", "dal", "DALX", "N35", "DAL\n"):
+            self.assertFalse(self.logos().needs_fetch(code, 40), code)
+        self.assertEqual([airline_code(c) for c in ("DAL1234", "SKW3291 ", "N355TH", "")],
+                         ["DAL", "SKW", "", ""])
+
+    def test_turned_off(self):
+        self.assertFalse(self.logos(enabled=False).needs_fetch("DAL", 40))
+
+    def test_dark_logos_are_brightened_and_bright_ones_left_alone(self):
+        self.assertGreater(min(shrink(1, 1, [(0, 0, 0, 255)], 1)), 120)
+        r, g, b = shrink(1, 1, [(0, 50, 120, 255)], 1)
+        self.assertTrue(b == 255 and b > g > r)  # brighter, still blue
+        # Dark with a bright part, like the UPS shield, is readable already.
+        half = shrink(2, 2, [(0, 0, 0, 255)] * 3 + [(255, 200, 0, 255)], 2)
+        self.assertEqual(half[:3], b"\0\0\0")
+        self.assertEqual(shrink(1, 1, [(255, 170, 0, 255)], 1), bytes((255, 170, 0)))
+
+    def test_trimmed_and_centred(self):
+        clear, white = (0, 0, 0, 0), (255, 255, 255, 255)
+        # A 2x1 mark inside a transparent 4x3 image fills the width of a 4x4 square.
+        out = shrink(4, 3, [clear] * 5 + [white] * 2 + [clear] * 5, 4)
+        self.assertEqual([out[y * 12] for y in range(4)], [0, 255, 255, 0])
+
+
+class TestLogoOnTheWall(unittest.TestCase):
+    def test_which_walls_have_room(self):
+        for size, logo in (((64, 32), 0), ((128, 64), 0), ((192, 96), 40), ((192, 128), 0),
+                           ((320, 192), 0), ((320, 160), 60), ((256, 128), 59), ((160, 96), 28)):
+            self.assertEqual(plan_layout(*size).logo_size, logo, size)
+
+    def test_drawn_top_right_without_touching_anything_else(self):
+        for w, h in WALLS:
+            size = plan_layout(w, h).logo_size
+            if not size:
+                continue
+            with self.subTest(size=(w, h)):
+                r = Renderer(w, h)
+                plain = r.render_flight(sample(), INFO, now=0.0, others=OTHERS)
+                logo = b"\x01\x02\x03" * size * size
+                frame = r.render_flight(sample(), INFO, now=0.0, others=OTHERS, logo=logo)
+                main = r.layout.main
+                left = main.width * main.scale - size
+                for y in range(h):
+                    for x in range(w):
+                        i = (y * w + x) * 3
+                        inside = left <= x < left + size and y < size
+                        want = b"\x01\x02\x03" if inside else plain[i:i + 3]
+                        self.assertEqual(frame[i:i + 3], want)
+
+    def test_long_line_scrolls_beside_the_logo(self):
+        r = Renderer(192, 96)
+        info = FlightInfo("DAL1234", origin="A" * 12, destination="B" * 12, found=True)
+        logo = b"\x01\x02\x03" * 1600
+        for now in (0.0, 2.5, 4.0):
+            frame = r.render_flight(sample(), info, now=now, logo=logo)
+            for y in range(40):
+                self.assertFalse(any(frame[(y * 192 + 148) * 3:(y * 192 + 152) * 3]))
+                self.assertEqual(frame[(y * 192 + 152) * 3:(y * 192 + 192) * 3], logo[:120])
+
+    def test_wrong_size_logo_is_ignored(self):
+        r = Renderer(192, 96)
+        self.assertEqual(r.render_flight(sample(), INFO, now=0.0, logo=b"abc"),
+                         r.render_flight(sample(), INFO, now=0.0))
+
+    def test_daemon_fetches_then_shows_the_main_flights_logo(self):
+        fm = FlightMatrix(Settings({}))
+        fm.renderer = Renderer(192, 96)
+        fm.selector.current = sample("DAL503")
+        fm.logos = Logos(pathlib.Path(tempfile.mkdtemp()))
+        fm.logos.fetch = lambda code, size: f"{code}{size}".encode()
+        fm._pick_logo()
+        self.assertEqual((fm.logo, fm.pending_logo), (None, "DAL"))
+        fm.fetch_logo()
+        self.assertEqual((fm.logo, fm.pending_logo), (b"DAL40", ""))
+        fm.selector.current = sample("N355TH")
+        fm._pick_logo()
+        self.assertEqual((fm.logo, fm.pending_logo), (None, ""))
 
 
 if __name__ == "__main__":

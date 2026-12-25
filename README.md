@@ -81,6 +81,19 @@ With AeroAPI on, listed flights are looked up too, one a second after the main f
 one costs a query, so a wall with a list spends more than a single panel. They share the same
 cache and daily cap; once the cap is hit, only flights already cached show a route.
 
+### Airline logos
+
+The main flight's airline logo appears at the top right when the wall is wider than the text
+needs, for example 3x3, 4x4 and 5x5 P5 or 5x6 P10. Walls with no width to spare, like 2x2, 3x4
+and 5x6 P5, do not show one. Turn logos off with **Show airline logos** on the Setup page.
+
+Logos are matched on the airline code in the callsign, so they need no AeroAPI key and cost no
+lookups. They are the airlines' trademarks and are not part of this repo or its license: each FPP
+downloads a logo from [Jxck-S/airline-logos](https://github.com/Jxck-S/airline-logos) the first
+time it sees that airline, then keeps it. Logos too dark to see on a black panel are brightened.
+
+### Setting up the wall
+
 **The wall is set up in FPP, not here.** Under Input/Output Setup > Channel Outputs > LED
 Panels, choose the panel size and how many wide and tall, then restart FPPD. The Setup page
 shows what was detected. On a PocketScroller, wire one output per row with up to 5 panels
@@ -181,7 +194,7 @@ python3 -m flightmatrix.render --dump /tmp/frame.png
 python3 -m flightmatrix.render --dump /tmp/scrolled.png --seconds 3
 python3 -m flightmatrix.render --dump /tmp/wall.png --width 320 --height 192
 
-# offline test suite, 105 tests, no network and no FPP
+# offline test suite, 120 tests, no network and no FPP
 python3 -m unittest discover -s tests -t .
 ```
 
@@ -244,6 +257,7 @@ Stored in `/home/fpp/media/config/plugin.fpp-FlightMatrix`:
 | `Fps` | render frame rate (scroll smoothness only) |
 | `Brightness` | output brightness 1-100% (default 100); dims everything FlightMatrix draws |
 | `AccentColor`, `TextColor` | hex colors |
+| `ShowLogos` | `1` shows airline logos on walls with room (default), `0` turns them off |
 | `IdleMode` | `blank`, `clock`, or `release` when nothing is in range |
 | `ClockFormat` | `12` (7:40 PM) or `24` (19:40) for the clock idle mode (default `12`) |
 | `PollIntervalSec` | OpenSky poll cadence; floored at 30 (see below) |
@@ -273,11 +287,12 @@ flightmatrix/auth.py        OpenSky OAuth2 tokens
 flightmatrix/opensky.py     state vectors; swap this module for a dump1090 feed later
 flightmatrix/selector.py    which aircraft to show, with hysteresis
 flightmatrix/aeroapi.py     AeroAPI with disk cache and daily cap
+flightmatrix/logos.py       airline logos: download, stdlib PNG reader, shrink, cache
 flightmatrix/font.py        the bitmap fonts and bearing arrows
 flightmatrix/render.py      frame composition, stdlib only
 flightmatrix/output.py      the shared-memory writer
 flightmatrix/daemon.py      the loop; writes its own pid file
-tests/                    offline tests (105)
+tests/                    offline tests (120)
 ```
 
 ## FPP compatibility notes
@@ -317,7 +332,3 @@ Learned deploying against 9.5.3, coded defensively for both old and new builds, 
 An RTL-SDR feeding dump1090 removes the API limits, the auth, and the lag entirely.
 `opensky.py` is deliberately behind a two-symbol interface (`Aircraft`, `fetch()`) so a
 `dump1090.py` sibling drops in without the renderer or selector changing.
-
-## Upcoming Features
-
-- Add Airline logos for the flights to the larger layouts
