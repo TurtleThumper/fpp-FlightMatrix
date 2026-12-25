@@ -16,6 +16,8 @@ enriches with FlightAware AeroAPI, and renders to a Pixel Overlay Model.
 P5 64x32 HUB75 panels, 192x96) on FPP 10.0. The auto-created `LED Panels` overlay model is the
 wall. It ran on a single panel with FPP 9.5.3 before that.
 
+Something not working? See **[HELP.md](HELP.md)** for known problems and fixes.
+
 ## Why this is not a port of TheFlightWall
 
 [TheFlightWall_OSS](https://github.com/AxisNimble/TheFlightWall_OSS) is ESP32 firmware:
@@ -268,6 +270,7 @@ content.php               settings page (auto-saving fields + zip lookup + contr
 status.php                runtime status from the daemon's state file, plus the panel preview
 api.php                   /api/plugin/fpp-FlightMatrix/{status,start,stop,restart,test,geocode/:code}
 about.php                 help page
+HELP.md                   known problems and fixes
 commands/                 FlightMatrix Start / Stop, for playlists and schedules
 scripts/flightmatrixctl.sh  the one place that starts, stops and pokes the daemon (sudo-launches it)
 scripts/fpp_install.sh    dependencies, directories, restart flag

@@ -79,6 +79,7 @@ firmware, only the concept. Both are Apache-2.0.</p>
 <h3>Links</h3>
 <ul>
 <li><a href="https://github.com/TurtleThumper/fpp-FlightMatrix" target="_blank">Source and issues</a></li>
+<li><a href="https://github.com/TurtleThumper/fpp-FlightMatrix/blob/main/HELP.md" target="_blank">Known problems and fixes</a></li>
 <li><a href="https://openskynetwork.github.io/opensky-api/rest.html" target="_blank">OpenSky REST API</a></li>
 <li><a href="https://www.flightaware.com/aeroapi/portal/documentation" target="_blank">FlightAware AeroAPI</a></li>
 </ul>
