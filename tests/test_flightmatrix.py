@@ -687,18 +687,24 @@ WALLS = [(cols * w, rows * h) for w, h in (P5, P10)
 
 
 class TestDaemonList(unittest.TestCase):
-    def test_listed_flights_never_cost_a_lookup(self):
-        looked_up = []
+    def daemon(self, cap=100, reply=None):
+        """A 5x6 wall, which lists two flights, with four overhead."""
+        requested = self.requested = []
 
-        class Aero:
-            daily_cap = 100
-            def lookup(self, callsign):
-                looked_up.append(callsign)
-                return FlightInfo(callsign)
-            def cached(self, callsign):
-                return FlightInfo(callsign)
-            def queries_today(self):
-                return 0
+        class Session:
+            def get(self, url, **kwargs):
+                requested.append(url.rsplit("/", 1)[1])
+                if reply:
+                    raise reply
+
+                class Reply:
+                    status_code = 200
+                    def raise_for_status(self):
+                        pass
+                    def json(self):
+                        return {"flights": [{"origin": {"code_iata": "SLC"},
+                                             "destination": {"code_iata": "BOI"}}]}
+                return Reply()
 
         class Sky:
             def fetch(self):
@@ -706,12 +712,45 @@ class TestDaemonList(unittest.TestCase):
                         aircraft("ccc", 41.20), aircraft("ddd", 41.25)]
 
         fm = FlightMatrix(Settings({"Latitude": "41.089", "Longitude": "-112.0", "Radius": "25"}))
-        fm.aero, fm.sky, fm.renderer = Aero(), Sky(), Renderer(320, 192)
+        fm.aero = AeroAPI("key", pathlib.Path(tempfile.mkdtemp()), daily_cap=cap, session=Session())
+        fm.sky, fm.renderer = Sky(), Renderer(320, 192)
         fm.write_state = lambda ac=None: None
         fm.poll()
-        self.assertEqual(looked_up, ["CSaaa"])
-        # Room for two on this wall, so the third runner-up is left out.
+        return fm
+
+    def test_main_flight_first_then_the_list_one_at_a_time(self):
+        fm = self.daemon()
+        self.assertEqual(self.requested, ["CSAAA"])
         self.assertEqual([ac.icao24 for ac, _ in fm.others], ["bbb", "ccc"])
+        self.assertFalse(fm.others[0][1].found)
+        fm.look_up_next()
+        self.assertEqual(self.requested, ["CSAAA", "CSBBB"])
+        self.assertEqual(fm.others[0][1].destination, "BOI")
+        self.assertFalse(fm.others[1][1].found)
+        fm.look_up_next()
+        # ddd did not make the list, so it is never paid for.
+        self.assertEqual(self.requested, ["CSAAA", "CSBBB", "CSCCC"])
+        self.assertEqual(fm.pending_lookups, [])
+
+    def test_known_flights_are_not_looked_up_again(self):
+        fm = self.daemon()
+        fm.look_up_next()
+        fm.look_up_next()
+        fm.poll()
+        self.assertEqual(fm.pending_lookups, [])
+        self.assertEqual(len(self.requested), 3)
+
+    def test_daily_cap_covers_the_list_too(self):
+        fm = self.daemon(cap=1)
+        self.assertEqual(self.requested, ["CSAAA"])
+        self.assertEqual(fm.pending_lookups, [])
+
+    def test_failed_lookup_waits_for_the_next_poll(self):
+        fm = self.daemon(reply=requests.ConnectionError("down"))
+        fm.look_up_next()
+        self.assertEqual(fm.pending_lookups, ["CSccc"])
+        fm.poll()
+        self.assertEqual(fm.pending_lookups, ["CSbbb", "CSccc"])
 
 
 class TestFppdRestart(unittest.TestCase):

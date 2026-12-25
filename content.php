@@ -195,7 +195,8 @@ function flightmatrixMaskField(id) {
 <script>flightmatrixMaskField('AeroApiKey');</script>
 <p>Daily lookup rate: <?php PrintSettingSelect("AeroApiDailyCap", "AeroApiDailyCap", 0, 0, "250", $rateOptions, "fpp-FlightMatrix"); ?><br />
    How many new flights per day may be looked up. Once hit, lookups stop until midnight local
-   time and cached callsigns keep working. Costs shown are worst case before caching.</p>
+   time and cached callsigns keep working. Costs shown are worst case before caching. On walls
+   big enough to list nearby flights, those are looked up too.</p>
 <p>Cache TTL (days): <?php PrintSettingTextSaved("AeroApiCacheDays", 0, 0, 4, 4, "fpp-FlightMatrix", "30"); ?><br />
    The same flight number flies the same route most days, so a long TTL keeps spend near zero.
    This is the real lever for hitting the API less - a longer TTL means cached flights are

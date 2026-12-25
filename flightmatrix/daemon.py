@@ -29,6 +29,10 @@ log = logging.getLogger("flightmatrix")
 
 # How often to check that fppd has not restarted underneath us.
 FPPD_CHECK_SEC = 10
+# Gap between lookups for listed flights, and how slow one can be before the rest
+# wait for the next poll. Each lookup holds up drawing, so they are spread out.
+LIST_LOOKUP_SEC = 1.0
+SLOW_LOOKUP_SEC = 5.0
 
 # Longest we sleep in one go after a 429. If OpenSky asks for hours, we still
 # re-check this often in case the budget frees up sooner.
@@ -84,6 +88,7 @@ class FlightMatrix:
         self.info = FlightInfo(callsign="")
         # Runners-up for walls with room to list them.
         self.others: list[tuple[Aircraft, FlightInfo]] = []
+        self.pending_lookups: list[str] = []
         self.last_poll: float = 0.0
         self.last_error: str = ""
         self.overlay_enabled = False
@@ -178,10 +183,21 @@ class FlightMatrix:
         self.write_state(current)
 
     def _list_others(self) -> None:
-        # Only the main flight is worth a paid lookup. The list shows a route when
-        # an earlier lookup left one in the cache, and goes without otherwise.
+        # Show what is cached now and queue the rest. The main flight has already
+        # been looked up by this point, so it gets first call on the daily cap.
         rows = self.renderer.layout.rows if self.renderer else 0
         self.others = [(ac, self.aero.cached(ac.callsign)) for ac in self.selector.others[:rows]]
+        self.pending_lookups = [ac.callsign for ac, _ in self.others
+                                if self.aero.needs_lookup(ac.callsign)]
+
+    def look_up_next(self) -> None:
+        """Look up one listed flight and fill in its row."""
+        callsign = self.pending_lookups.pop(0)
+        started = time.monotonic()
+        self.aero.lookup(callsign)
+        self.others = [(ac, self.aero.cached(ac.callsign)) for ac, _ in self.others]
+        if time.monotonic() - started > SLOW_LOOKUP_SEC:
+            self.pending_lookups = []
 
     # -- panel -------------------------------------------------------------
 
@@ -242,6 +258,7 @@ class FlightMatrix:
 
         next_poll = 0.0
         next_check = time.time() + FPPD_CHECK_SEC
+        last_lookup = 0.0  # monotonic
         try:
             while self.running:
                 now = time.time()
@@ -254,6 +271,10 @@ class FlightMatrix:
                         next_poll = self.rate_limited_until
                     else:
                         next_poll = now + self.poll_interval
+
+                if self.pending_lookups and time.monotonic() - last_lookup >= LIST_LOOKUP_SEC:
+                    self.look_up_next()
+                    last_lookup = time.monotonic()
 
                 if now >= next_check or next_check - now > FPPD_CHECK_SEC:
                     # The second test covers the clock being set back.

@@ -136,6 +136,12 @@ class AeroAPI:
         callsign = (callsign or "").strip().upper()
         return (self._read_cache(callsign) if callsign else None) or FlightInfo(callsign=callsign)
 
+    def needs_lookup(self, callsign: str) -> bool:
+        """Whether lookup() would spend a query: nothing cached, and budget left."""
+        callsign = (callsign or "").strip().upper()
+        return (bool(callsign) and self.enabled and self._read_cache(callsign) is None
+                and self.queries_today() < self.daily_cap)
+
     def lookup(self, callsign: str) -> FlightInfo:
         callsign = (callsign or "").strip().upper()
         if not callsign:

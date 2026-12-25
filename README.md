@@ -84,8 +84,9 @@ altitude first, then the route.
 | 5x6 P10 | 160x96 | 2x | 4 below |
 | 1x1 P10 | 32x16 | headline plus one scrolling line | none |
 
-The list never costs anything: a listed flight shows its route only when an earlier lookup
-left it in the AeroAPI cache and the row has room. Only the main flight is ever looked up.
+With AeroAPI on, listed flights are looked up too, one a second after the main flight. Each new
+one costs a query, so a wall with a list spends more than a single panel. They share the same
+cache and daily cap; once the cap is hit, only flights already cached show a route.
 
 **The wall is set up in FPP, not here.** Under Input/Output Setup > Channel Outputs > LED
 Panels, choose the panel size and how many wide and tall, then restart FPPD. The Setup page
@@ -187,7 +188,7 @@ python3 -m flightmatrix.render --dump /tmp/frame.png
 python3 -m flightmatrix.render --dump /tmp/scrolled.png --seconds 3
 python3 -m flightmatrix.render --dump /tmp/wall.png --width 320 --height 192
 
-# offline test suite, 102 tests, no network and no FPP
+# offline test suite, 105 tests, no network and no FPP
 python3 -m unittest discover -s tests -t .
 ```
 
@@ -282,7 +283,7 @@ flightmatrix/font.py        the bitmap fonts and bearing arrows
 flightmatrix/render.py      frame composition, stdlib only
 flightmatrix/output.py      the shared-memory writer
 flightmatrix/daemon.py      the loop; writes its own pid file
-tests/                    offline tests (102)
+tests/                    offline tests (105)
 ```
 
 ## FPP compatibility notes

@@ -37,7 +37,7 @@ FPPD; FlightMatrix picks up the new size by itself. On a PocketScroller, wire on
 with up to 5 panels chained on it. P10 panels come in several scan rates, so match FPP's setting to
 yours.</p>
 <p>The text grows as far as the wall allows, then any space left lists the next closest flights.
-Listed flights never use an AeroAPI lookup; they show a route only if it is already cached.</p>
+With AeroAPI on, listed flights are looked up as well, within the same cache and daily cap.</p>
 
 <h3>Panel preview</h3>
 <p><b>FlightMatrix - Status</b> shows the panel as FPP is driving it, refreshed every 10 seconds.</p>
