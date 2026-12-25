@@ -14,3 +14,6 @@ that writes into a Pixel Overlay Model on a HUB75 matrix.
 The airline logos in logos/ are the trademarks and property of their respective
 airlines. They are included only to identify flights, are not licensed under the
 Apache License, and imply no affiliation or endorsement. See logos/README.md.
+
+Airport positions in flightmatrix/airports.csv are from OurAirports
+(https://ourairports.com/data/), released into the public domain.

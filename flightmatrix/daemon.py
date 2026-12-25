@@ -93,7 +93,7 @@ class FlightMatrix:
         self.info = FlightInfo(callsign="")
         # Runners-up for walls with room to list them.
         self.others: list[tuple[Aircraft, FlightInfo]] = []
-        self.pending_lookups: list[str] = []
+        self.pending_lookups: list[Aircraft] = []
         self.logos = Logos(cache_dir(), enabled=cfg.bool("ShowLogos", True))
         self.logo: Logo | None = None
         self.pending_logo = ""  # airline code still to prepare
@@ -199,7 +199,13 @@ class FlightMatrix:
         if current is None:
             self.info = FlightInfo(callsign="")
         elif current.callsign and current.callsign != self.info.callsign:
-            self.info = self.aero.lookup(current.callsign)
+            self.info = self.aero.lookup(current)
+        else:
+            # Same flight. Its climb or descent may since have settled which leg
+            # this is, and looking again at what is saved is free.
+            info = self.aero.cached(current)
+            if info.found:
+                self.info = info
 
         self._list_others()
         self._pick_logo()
@@ -224,16 +230,14 @@ class FlightMatrix:
         # Show what is cached now and queue the rest. The main flight has already
         # been looked up by this point, so it gets first call on the daily cap.
         rows = self.renderer.layout.rows if self.renderer else 0
-        self.others = [(ac, self.aero.cached(ac.callsign)) for ac in self.selector.others[:rows]]
-        self.pending_lookups = [ac.callsign for ac, _ in self.others
-                                if self.aero.needs_lookup(ac.callsign)]
+        self.others = [(ac, self.aero.cached(ac)) for ac in self.selector.others[:rows]]
+        self.pending_lookups = [ac for ac, _ in self.others if self.aero.needs_lookup(ac)]
 
     def look_up_next(self) -> None:
         """Look up one listed flight and fill in its row."""
-        callsign = self.pending_lookups.pop(0)
         started = time.monotonic()
-        self.aero.lookup(callsign)
-        self.others = [(ac, self.aero.cached(ac.callsign)) for ac, _ in self.others]
+        self.aero.lookup(self.pending_lookups.pop(0))
+        self.others = [(ac, self.aero.cached(ac)) for ac, _ in self.others]
         if time.monotonic() - started > SLOW_LOOKUP_SEC:
             self.pending_lookups = []
 

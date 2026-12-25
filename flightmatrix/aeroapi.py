@@ -1,10 +1,11 @@
 """FlightAware AeroAPI enrichment: airline, route, aircraft type.
 
-AeroAPI bills per query, so this module is built around not calling it. Results
-are cached on disk per callsign with a long TTL because a given flight number
-flies the same route almost every day, misses are cached too so an unroutable
-callsign is not retried all afternoon, and a hard daily cap stops the bleeding if
-something goes wrong.
+AeroAPI bills per query, so this module is built around not calling it. One query
+returns about two weeks of legs for a flight number. All of them are cached on
+disk with a long TTL, legs.py picks the right one for each sighting, and only a
+sighting that none of them explains is asked about again. Misses are cached too, so
+an unroutable callsign is not retried all afternoon, and a hard daily cap stops
+the bleeding if something goes wrong.
 """
 
 from __future__ import annotations
@@ -14,16 +15,22 @@ import logging
 import re
 import time
 from dataclasses import asdict, dataclass
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import requests
+
+from .legs import Leg, choose
+from .opensky import Aircraft
 
 AEROAPI_URL = "https://aeroapi.flightaware.com/aeroapi/flights/{ident}"
 
 # Cache a miss for a day. Long enough to stop retry storms, short enough that a
 # callsign that was simply not yet in FlightAware gets another chance tomorrow.
 MISS_TTL_SEC = 86400
+
+# When nothing saved explains an aircraft, how long before asking again.
+RECHECK_SEC = 12 * 3600
 
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9_-]")
 
@@ -87,26 +94,27 @@ class AeroAPI:
         # a filename.
         return self.cache_dir / (_SAFE_NAME.sub("_", callsign.upper()) + ".json")
 
-    def _read_cache(self, callsign: str) -> FlightInfo | None:
-        path = self._cache_path(callsign)
-        try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
+    def _read_cache(self, callsign: str) -> tuple[float, list[Leg]] | None:
+        """(when it was fetched, its legs). An empty list means AeroAPI had none.
 
-        info = FlightInfo(**payload["info"])
-        ttl = self.cache_ttl if info.found else MISS_TTL_SEC
-        if time.time() - payload.get("fetched", 0) > ttl:
-            return None
-        return info
-
-    def _write_cache(self, info: FlightInfo) -> None:
+        Files from before legs were kept hold a single route that was often the
+        wrong one, so they do not count."""
         try:
-            self._cache_path(info.callsign).write_text(
-                json.dumps({"fetched": time.time(), "info": asdict(info)}),
+            payload = json.loads(self._cache_path(callsign).read_text(encoding="utf-8"))
+            fetched, legs = payload["fetched"], [Leg(**leg) for leg in payload["legs"]]
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        if time.time() - fetched > (self.cache_ttl if legs else MISS_TTL_SEC):
+            return None
+        return fetched, legs
+
+    def _write_cache(self, callsign: str, legs: list[Leg]) -> None:
+        try:
+            self._cache_path(callsign).write_text(
+                json.dumps({"fetched": time.time(), "legs": [asdict(leg) for leg in legs]}),
                 encoding="utf-8")
         except OSError:
-            log.warning("Could not write the AeroAPI cache for %s", info.callsign)
+            log.warning("Could not write the AeroAPI cache for %s", callsign)
             return
         self._evict_if_needed()
 
@@ -131,36 +139,38 @@ class AeroAPI:
 
     # -- lookup ------------------------------------------------------------
 
-    def cached(self, callsign: str) -> FlightInfo:
+    def cached(self, ac: Aircraft) -> FlightInfo:
         """What is already known about a flight. Never makes a (paid) request."""
-        callsign = (callsign or "").strip().upper()
-        return (self._read_cache(callsign) if callsign else None) or FlightInfo(callsign=callsign)
-
-    def needs_lookup(self, callsign: str) -> bool:
-        """Whether lookup() would spend a query: nothing cached, and budget left."""
-        callsign = (callsign or "").strip().upper()
-        return (bool(callsign) and self.enabled and self._read_cache(callsign) is None
-                and self.queries_today() < self.daily_cap)
-
-    def lookup(self, callsign: str) -> FlightInfo:
-        callsign = (callsign or "").strip().upper()
-        if not callsign:
-            return FlightInfo(callsign="")
-
-        cached = self._read_cache(callsign)
-        if cached is not None:
-            return cached
-
-        if not self.enabled:
+        callsign = ac.callsign.strip().upper()
+        saved = self._read_cache(callsign) if callsign else None
+        if saved is None:
             return FlightInfo(callsign=callsign)
-
-        if self.queries_today() >= self.daily_cap:
-            log.warning("AeroAPI daily cap of %d reached, skipping %s", self.daily_cap, callsign)
-            # Deliberately not cached: the cap is a budget limit, not an answer
-            # about this flight, and it lifts at midnight.
+        fetched, legs = saved
+        now = time.time()
+        leg = choose(legs, ac, now, recent=now - fetched < RECHECK_SEC)
+        if leg is None:
             return FlightInfo(callsign=callsign)
+        return FlightInfo(callsign=callsign, airline=leg.airline, aircraft_type=leg.aircraft_type,
+                          origin=leg.origin, destination=leg.destination, found=True)
 
-        info = FlightInfo(callsign=callsign)
+    def needs_lookup(self, ac: Aircraft) -> bool:
+        """Whether lookup() would spend a query: nothing saved that explains this
+        aircraft, not asked about it lately, and budget left."""
+        callsign = ac.callsign.strip().upper()
+        if not callsign or not self.enabled or self.queries_today() >= self.daily_cap:
+            return False
+        saved = self._read_cache(callsign)
+        if saved is None:
+            return True
+        fetched, legs = saved
+        return bool(legs) and time.time() - fetched > RECHECK_SEC and not self.cached(ac).found
+
+    def lookup(self, ac: Aircraft) -> FlightInfo:
+        """What is known about a flight, asking AeroAPI if that is needed."""
+        if not self.needs_lookup(ac):
+            return self.cached(ac)
+
+        callsign = ac.callsign.strip().upper()
         try:
             resp = self.session.get(
                 AEROAPI_URL.format(ident=callsign),
@@ -171,35 +181,50 @@ class AeroAPI:
 
             if resp.status_code == 404:
                 log.debug("AeroAPI has no flight for %s", callsign)
+                legs = []
             else:
                 resp.raise_for_status()
-                flights = resp.json().get("flights") or []
-                if flights:
-                    info = self._parse(callsign, flights[0])
+                legs = self._parse(resp.json().get("flights") or [])
         except requests.RequestException as exc:
             log.warning("AeroAPI lookup for %s failed: %s", callsign, exc)
             # Do not cache a transport failure as a miss.
-            return info
+            return self.cached(ac)
 
-        self._write_cache(info)
+        self._write_cache(callsign, legs)
+        info = self.cached(ac)
+        if legs and not info.found:
+            log.info("None of the %d flights listed for %s matches where it is", len(legs), callsign)
         return info
 
     @staticmethod
-    def _parse(callsign: str, flight: dict) -> FlightInfo:
-        origin = flight.get("origin") or {}
-        destination = flight.get("destination") or {}
-
+    def _parse(flights: list[dict]) -> list[Leg]:
         def code(airport: dict) -> str:
             # IATA is three characters and fits a 64px panel; ICAO is the fallback.
             return (airport.get("code_iata") or airport.get("code") or "").strip()
 
-        return FlightInfo(
-            callsign=callsign,
-            airline=(flight.get("operator_iata") or flight.get("operator") or "").strip(),
-            aircraft_type=(flight.get("aircraft_type") or "").strip(),
-            origin=code(origin),
-            destination=code(destination),
-            origin_city=(origin.get("city") or "").strip(),
-            destination_city=(destination.get("city") or "").strip(),
-            found=True,
-        )
+        def when(flight: dict, event: str, kinds: tuple[str, ...]) -> float:
+            for kind in kinds:
+                stamp = flight.get(f"{kind}_{event}")
+                if stamp:
+                    return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+            return 0.0
+
+        legs = []
+        for flight in flights:
+            if flight.get("cancelled"):
+                continue
+            origin, destination = flight.get("origin") or {}, flight.get("destination") or {}
+            best, usual = ("actual", "estimated", "scheduled"), ("scheduled", "estimated", "actual")
+            off = when(flight, "off", best)
+            usual_off = when(flight, "off", usual)
+            legs.append(Leg(
+                origin=code(origin), destination=code(destination),
+                origin_code=(origin.get("code") or "").strip(),
+                destination_code=(destination.get("code") or "").strip(),
+                aircraft_type=(flight.get("aircraft_type") or "").strip(),
+                airline=(flight.get("operator_iata") or flight.get("operator") or "").strip(),
+                # A flight with no arrival time yet is taken to be a long one.
+                off=off, on=when(flight, "on", best) or off + 6 * 3600,
+                usual_off=usual_off, usual_on=when(flight, "on", usual) or usual_off + 6 * 3600,
+                departed=bool(flight.get("actual_off")), landed=bool(flight.get("actual_on"))))
+        return legs

@@ -6,6 +6,7 @@ Run from the plugin root:  python3 -m unittest discover -s tests
 from __future__ import annotations
 
 import calendar
+import dataclasses
 import hashlib
 import json
 import os
@@ -25,6 +26,7 @@ from flightmatrix.daemon import FlightMatrix
 from flightmatrix.geocode import GeocodeError
 from flightmatrix.font import FONT_4X5, FONT_5X7, FONT_LARGE, FONT_SMALL
 from flightmatrix.output import OverlayOutput
+from flightmatrix.legs import Leg, choose, fits
 from flightmatrix.logos import LOGO_DIR, Logo, Logos, _fit, _over_black, decode_png, prepare
 from flightmatrix.opensky import (Aircraft, OpenSky, OpenSkyRateLimited, bearing_deg,
                                   bounding_box, haversine_km)
@@ -479,25 +481,49 @@ class TestAeroAPI(unittest.TestCase):
     def test_no_key_means_disabled(self):
         self.assertFalse(AeroAPI("", self.dir, enabled=True).enabled)
 
+    @staticmethod
+    def leg(origin="DEN", destination="SFO"):
+        now = time.time()
+        return Leg(origin, destination, "K" + origin, "K" + destination, "B739", "UA",
+                   now - 3600, now + 3600, now - 3600, now + 3600, True, False)
+
+    @staticmethod
+    def over(callsign, latitude=41.0, longitude=-112.0, trend=0.0, heading=270.0):
+        return Aircraft("abc", callsign, latitude, longitude, 9000, 300, heading, trend, False)
+
     def test_cache_hit_works_while_disabled(self):
         api = AeroAPI("key", self.dir, enabled=False)
-        api._write_cache(FlightInfo("UAL99", "UA", "B739", "DEN", "SFO", found=True))
-        self.assertEqual(api.lookup("UAL99").origin, "DEN")
+        api._write_cache("UAL99", [self.leg()])
+        self.assertEqual(api.lookup(self.over("UAL99")).origin, "DEN")
 
     def test_cached_never_makes_a_request(self):
         class NoNetwork:
             def get(self, *a, **k):
                 raise AssertionError("cached() must not hit the network")
         api = AeroAPI("key", self.dir, session=NoNetwork())
-        self.assertFalse(api.cached("DAL1234").found)
-        api._write_cache(FlightInfo("DAL1234", origin="SLC", destination="ATL", found=True))
-        self.assertEqual(api.cached("dal1234").destination, "ATL")
-        self.assertFalse(api.cached("").found)
+        self.assertFalse(api.cached(self.over("UAL99")).found)
+        api._write_cache("UAL99", [self.leg()])
+        self.assertEqual(api.cached(self.over("ual99 ")).destination, "SFO")
+        self.assertFalse(api.cached(self.over("")).found)
 
-    def test_lookup_is_case_insensitive(self):
-        api = AeroAPI("key", self.dir, enabled=False)
-        api._write_cache(FlightInfo("UAL99", "UA", "B739", "DEN", "SFO", found=True))
-        self.assertEqual(api.lookup("ual99").destination, "SFO")
+    def test_routes_saved_by_older_versions_are_not_trusted(self):
+        api = AeroAPI("key", self.dir)
+        api._cache_path("UAL99").write_text(json.dumps({"fetched": time.time(), "info": {
+            "callsign": "UAL99", "origin": "BUR", "destination": "PHX", "found": True}}))
+        self.assertFalse(api.cached(self.over("UAL99")).found)
+        self.assertTrue(api.needs_lookup(self.over("UAL99")))
+
+    def test_unexplained_flight_is_asked_about_again_but_not_at_once(self):
+        api = AeroAPI("key", self.dir)
+        overhead = self.over("UAL99", latitude=61.2, longitude=-150.0)  # Anchorage
+        yesterday = dataclasses.replace(self.leg(), off=time.time() - 90000, on=time.time() - 80000)
+        api._write_cache("UAL99", [yesterday])
+        self.assertFalse(api.needs_lookup(overhead))
+        path = api._cache_path("UAL99")
+        saved = json.loads(path.read_text())
+        path.write_text(json.dumps(dict(saved, fetched=time.time() - 13 * 3600)))
+        self.assertTrue(api.needs_lookup(overhead))
+        self.assertFalse(api.needs_lookup(self.over("UAL99")))  # on the way to SFO, explained
 
     def test_hostile_callsign_cannot_escape_the_cache_dir(self):
         api = AeroAPI("key", self.dir, enabled=False)
@@ -515,7 +541,7 @@ class TestAeroAPI(unittest.TestCase):
         api = AeroAPI("key", self.dir, enabled=False, max_entries=3)
         # Write 5 entries with increasing mtimes so "oldest" is well defined.
         for i in range(5):
-            api._write_cache(FlightInfo(f"CS{i}", "AA", "B738", "DEN", "SFO", found=True))
+            api._write_cache(f"CS{i}", [self.leg()])
             os.utime(api._cache_path(f"CS{i}"), (1000 + i, 1000 + i))
             api._evict_if_needed()
         remaining = {p.stem for p in self.dir.glob("*.json") if p.name != "query-count.json"}
@@ -526,22 +552,69 @@ class TestAeroAPI(unittest.TestCase):
     def test_cache_unbounded_when_max_is_zero(self):
         api = AeroAPI("key", self.dir, enabled=False, max_entries=0)
         for i in range(20):
-            api._write_cache(FlightInfo(f"CS{i}", found=True))
+            api._write_cache(f"CS{i}", [])
         n = len([p for p in self.dir.glob("*.json") if p.name != "query-count.json"])
         self.assertEqual(n, 20)
 
     def test_parse_prefers_iata_codes(self):
-        info = AeroAPI._parse("DAL1234", {
+        leg, = AeroAPI._parse([{
             "operator_iata": "DL", "aircraft_type": "B738",
             "origin": {"code": "KSLC", "code_iata": "SLC", "city": "Salt Lake City"},
-            "destination": {"code": "KATL", "code_iata": "ATL", "city": "Atlanta"}})
-        self.assertEqual((info.origin, info.destination), ("SLC", "ATL"))
-        self.assertTrue(info.found)
+            "destination": {"code": "KATL", "code_iata": "ATL", "city": "Atlanta"}}])
+        self.assertEqual((leg.route, leg.origin_code), (("SLC", "ATL"), "KSLC"))
 
-    def test_parse_survives_a_missing_route(self):
-        info = AeroAPI._parse("N12345", {"aircraft_type": "C172"})
-        self.assertEqual(info.origin, "")
-        self.assertTrue(info.found)
+    def test_parse_survives_a_missing_route_and_skips_cancelled(self):
+        leg, = AeroAPI._parse([{"aircraft_type": "C172", "origin": None}, {"cancelled": True}])
+        self.assertEqual((leg.origin, leg.aircraft_type), ("", "C172"))
+
+
+class TestLegs(unittest.TestCase):
+    """Real AeroAPI answers from the night SWA910 was shown as BUR > PHX while it
+    was landing in Salt Lake City from Phoenix."""
+
+    ANSWERS = json.loads(pathlib.Path(__file__).with_name("aeroapi_flights.json").read_text())
+
+    def legs(self, callsign):
+        return AeroAPI._parse(self.ANSWERS[callsign])
+
+    @staticmethod
+    def near_slc(trend):
+        return Aircraft("abc", "X", 40.55, -111.95, 9000, 250, 180, trend, False)
+
+    @staticmethod
+    def at(*when):
+        return calendar.timegm(when + (0,))
+
+    def test_the_flight_that_was_wrong(self):
+        legs = self.legs("SWA910")
+        self.assertEqual(legs[0].route, ("BUR", "PHX"))  # two days away, used to be shown
+        now = self.at(2026, 12, 25, 3, 47)
+        self.assertEqual(choose(legs, self.near_slc(-700), now, True).route, ("PHX", "SLC"))
+
+    def test_there_and_back_under_one_number(self):
+        legs = self.legs("SKW3828")
+        # On a later evening, from the saved list, at a minute when either could be up.
+        now = self.at(2027, 1, 12, 1, 20)
+        self.assertEqual(choose(legs, self.near_slc(1500), now, False).route, ("SLC", "BIL"))
+        self.assertEqual(choose(legs, self.near_slc(-900), now, False).route, ("BIL", "SLC"))
+
+    def test_time_of_day_decides_when_the_aircraft_gives_no_clue(self):
+        legs = self.legs("SKW3828")
+        self.assertEqual(choose(legs, self.near_slc(0), self.at(2027, 1, 12, 0, 0), False).route,
+                         ("SLC", "BIL"))
+        self.assertEqual(choose(legs, self.near_slc(0), self.at(2027, 1, 12, 2, 40), False).route,
+                         ("BIL", "SLC"))
+
+    def test_no_answer_rather_than_a_guess(self):
+        legs = self.legs("SKW3828")
+        self.assertIsNone(choose(legs, self.near_slc(0), self.at(2027, 1, 12, 1, 20), False))
+        self.assertIsNone(choose([], self.near_slc(0), self.at(2027, 1, 12, 1, 20), True))
+        miami = Aircraft("abc", "X", 25.8, -80.3, 9000, 250, 180, 0, False)
+        self.assertIsNone(choose(legs, miami, self.at(2027, 1, 12, 0, 0), False))
+
+    def test_unknown_airports_are_not_held_against_a_leg(self):
+        leg = dataclasses.replace(self.legs("SWA910")[0], origin_code="", destination_code="ZZZZ")
+        self.assertTrue(fits(leg, self.near_slc(-900)))
 
 
 class TestFonts(unittest.TestCase):
@@ -755,9 +828,9 @@ class TestDaemonList(unittest.TestCase):
     def test_failed_lookup_waits_for_the_next_poll(self):
         fm = self.daemon(reply=requests.ConnectionError("down"))
         fm.look_up_next()
-        self.assertEqual(fm.pending_lookups, ["CSccc"])
+        self.assertEqual([ac.icao24 for ac in fm.pending_lookups], ["ccc"])
         fm.poll()
-        self.assertEqual(fm.pending_lookups, ["CSbbb", "CSccc"])
+        self.assertEqual([ac.icao24 for ac in fm.pending_lookups], ["bbb", "ccc"])
 
 
 class TestFppdRestart(unittest.TestCase):

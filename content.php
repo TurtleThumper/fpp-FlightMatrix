@@ -216,7 +216,8 @@ function flightmatrixMaskField(id) {
    time and cached callsigns keep working. Costs shown are worst case before caching. On walls
    big enough to list nearby flights, those are looked up too.</p>
 <p>Cache TTL (days): <?php PrintSettingTextSaved("AeroApiCacheDays", 0, 0, 4, 4, "fpp-FlightMatrix", "30"); ?><br />
-   The same flight number flies the same route most days, so a long TTL keeps spend near zero.
+   Flight numbers keep much the same schedule, so saved answers keep spend low. 30 is a good
+   setting; much longer risks showing routes from an old schedule.
    This is the real lever for hitting the API less - a longer TTL means cached flights are
    reused instead of re-looked-up.</p>
 <p>Max cached flights: <?php PrintSettingTextSaved("AeroApiMaxEntries", 0, 0, 6, 6, "fpp-FlightMatrix", "10000"); ?><br />

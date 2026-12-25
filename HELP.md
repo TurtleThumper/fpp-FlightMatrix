@@ -108,6 +108,15 @@ These appear when the idle mode is set to show a clock.
 - On walls that list nearby flights, routes fill in one per second. A narrow list has no room for
   them.
 
+### Wrong routes
+
+Versions before 1.2.1 often showed the wrong route for flight numbers used on more than one leg,
+such as there and back, or a trip still two days away. Update the plugin; routes saved by older
+versions are ignored, so each flight is looked up once more the next time it appears.
+
+If a route is still wrong, please open an issue with the flight number, the date and time, and what
+it showed. A long **Cache TTL** can keep an old schedule alive, so 30 days is a good setting.
+
 ### Missing logos
 
 - Only walls with spare width show a logo. 3x3 P5 does; a single panel, 2x2, 3x4 and 5x6 P5 do not.

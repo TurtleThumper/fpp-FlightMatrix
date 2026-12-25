@@ -213,7 +213,7 @@ python3 -m flightmatrix.render --dump /tmp/frame.png
 python3 -m flightmatrix.render --dump /tmp/scrolled.png --seconds 3
 python3 -m flightmatrix.render --dump /tmp/wall.png --width 320 --height 192
 
-# offline test suite, 136 tests, no network and no FPP
+# offline test suite, 142 tests, no network and no FPP
 python3 -m unittest discover -s tests -t .
 ```
 
@@ -227,8 +227,13 @@ pattern appear there too. You can also read back exactly what is on the panel wi
 
 AeroAPI bills per query, so the module is built around not calling it:
 
-- results cached on disk per callsign, default 30 day TTL, because a flight number flies the
-  same route almost every day
+- results cached on disk per callsign, default 30 day TTL, because a flight number keeps
+  much the same schedule from one day to the next
+- one query returns about two weeks of legs for a flight number, and all of them are kept. Airlines
+  use one number for several legs (there and back, or different routes on different days), so
+  `legs.py` picks the right one for each sighting from the time and from what the aircraft is doing:
+  one descending beside an airport is arriving there. A flight is asked about again only when none
+  of its saved legs explains what is overhead, and then at most every 12 hours
 - misses cached for 24 hours so an unroutable callsign is not retried all afternoon
 - a hard daily cap. Once hit, lookups stop until midnight and cached callsigns keep working.
   The cap being hit is deliberately never cached as an answer.
@@ -312,11 +317,13 @@ flightmatrix/logos.py       airline logos: stdlib PNG reader, shrink, cache
 logos/                      the logo files, by ICAO airline code; not under this license
 flightmatrix/santa.py       Santa's position from the NORAD Tracks Santa route
 flightmatrix/santa_demo.json  the recording the Santa demo plays
+flightmatrix/legs.py        which leg of a flight number is the one overhead
+flightmatrix/airports.csv   airport positions, from OurAirports (public domain)
 flightmatrix/font.py        the bitmap fonts and bearing arrows
 flightmatrix/render.py      frame composition, stdlib only
 flightmatrix/output.py      the shared-memory writer
 flightmatrix/daemon.py      the loop; writes its own pid file
-tests/                    offline tests (136)
+tests/                    offline tests (142)
 ```
 
 ## FPP compatibility notes
