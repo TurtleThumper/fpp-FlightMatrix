@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import tempfile
 import time
 import unittest
@@ -1565,6 +1566,16 @@ class TestSanta(unittest.TestCase):
         fm.demo_enabled = False
         fm.track_santa(self.NOW + 86401)
         self.assertIsNone(fm.santa)
+
+
+class TestSetupPage(unittest.TestCase):
+    def test_every_checkbox_has_a_visible_label(self):
+        # FPP uses a checkbox's title only in messages and never prints it.
+        page = (pathlib.Path(__file__).parent.parent / "content.php").read_text(encoding="utf-8")
+        boxes = re.findall(r'PrintSettingCheckbox\("[^"]+", "([^"]+)"', page)
+        self.assertTrue(boxes)
+        for name in boxes:
+            self.assertIn(f'<label for="{name}">', page)
 
 
 if __name__ == "__main__":

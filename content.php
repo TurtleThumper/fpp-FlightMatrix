@@ -110,7 +110,7 @@ function flightmatrixCredentialField($name, $label) {
    Altitude ceiling (ft): <?php PrintSettingTextSaved("AltCeilingFt", 0, 0, 8, 8, "fpp-FlightMatrix", "45000"); ?><br />
    The ceiling filters out high-altitude overflights that are not worth showing.</p>
 
-<p><?php PrintSettingCheckbox("Prefer commercial airlines over personal aircraft", "PreferAirlines", 0, 0, "1", "0", "fpp-FlightMatrix", "", "0"); ?><br />
+<p><?php PrintSettingCheckbox("Prefer commercial airlines over personal aircraft", "PreferAirlines", 0, 0, "1", "0", "fpp-FlightMatrix", "", "0"); ?> <label for="PreferAirlines">Prefer commercial airlines over personal aircraft</label><br />
    Airlines and cargo flights come first, even when a small plane is closer. Small planes, private
    jets and flight schools still show when there is no airline in range. Takes effect on Restart.</p>
 </fieldset>
@@ -135,7 +135,7 @@ function flightmatrixCredentialField($name, $label) {
    Only affects scroll smoothness. The panel refresh itself is handled by FPP.</p>
 <p>Accent color (hex): <?php PrintSettingTextSaved("AccentColor", 0, 0, 7, 7, "fpp-FlightMatrix", "#FFAA00"); ?>
    Text color (hex): <?php PrintSettingTextSaved("TextColor", 0, 0, 7, 7, "fpp-FlightMatrix", "#FFFFFF"); ?></p>
-<p><?php PrintSettingCheckbox("Show airline logos", "ShowLogos", 0, 0, "1", "0", "fpp-FlightMatrix", "", "1"); ?><br />
+<p><?php PrintSettingCheckbox("Show airline logos", "ShowLogos", 0, 0, "1", "0", "fpp-FlightMatrix", "", "1"); ?> <label for="ShowLogos">Show airline logos</label><br />
    Shown beside the main flight on walls with room for one, such as 3 wide x 3 tall.
    Takes effect on Restart.</p>
 <p>When no aircraft is in range: <?php PrintSettingSelect("IdleMode", "IdleMode", 0, 0, "blank", $idleModes, "fpp-FlightMatrix"); ?></p>
@@ -149,11 +149,11 @@ function flightmatrixCredentialField($name, $label) {
 <div id="flightmatrixSanta" class="settings">
 <fieldset>
 <legend>Santa Tracker</legend>
-<p><?php PrintSettingCheckbox("Show Santa instead of flights", "SantaTracker", 0, 0, "1", "0", "fpp-FlightMatrix", "", "0"); ?><br />
+<p><?php PrintSettingCheckbox("Show Santa instead of flights", "SantaTracker", 0, 0, "1", "0", "fpp-FlightMatrix", "", "0"); ?> <label for="SantaTracker">Show Santa instead of flights</label><br />
    On Christmas Eve, follow Santa with NORAD Tracks Santa data: where he is, his next stop, how far
    away he is and gifts delivered. The rest of the time, flights show as usual, so this can be left
    on. Takes effect within about 10 seconds, no Restart needed. Ignores active hours.</p>
-<p><?php PrintSettingCheckbox("Play the Santa demo", "SantaDemo", 0, 0, "1", "0", "fpp-FlightMatrix", "", "0"); ?><br />
+<p><?php PrintSettingCheckbox("Play the Santa demo", "SantaDemo", 0, 0, "1", "0", "fpp-FlightMatrix", "", "0"); ?> <label for="SantaDemo">Play the Santa demo</label><br />
    Repeats about 8 minutes recorded from his 2026 flight, on any day of the year. Flights stay hidden
    until this is unticked. On Christmas Eve the real Santa takes over if the box above is ticked.</p>
 </fieldset>
@@ -196,7 +196,7 @@ function flightmatrixCredentialField($name, $label) {
    With it you also get the airline name, origin and destination airports, and the aircraft
    type. It needs your own FlightAware account, which may charge you for lookups, so answers are
    saved and there is a daily cap.</p>
-<p><?php PrintSettingCheckbox("Enable AeroAPI lookups", "AeroApiEnabled", 0, 0, "1", "0", "fpp-FlightMatrix", "", "0"); ?></p>
+<p><?php PrintSettingCheckbox("Enable AeroAPI lookups", "AeroApiEnabled", 0, 0, "1", "0", "fpp-FlightMatrix", "", "0"); ?> <label for="AeroApiEnabled">Enable AeroAPI lookups</label></p>
 <?php flightmatrixCredentialField("AeroApiKey", "API key"); ?>
 <p>Daily lookup rate: <?php PrintSettingSelect("AeroApiDailyCap", "AeroApiDailyCap", 0, 0, "100", $rateOptions, "fpp-FlightMatrix"); ?><br />
    How many new flights per day may be looked up. Once hit, lookups stop until midnight local
@@ -222,7 +222,7 @@ function flightmatrixCredentialField($name, $label) {
 <div id="flightmatrixControl" class="settings">
 <fieldset>
 <legend>Control</legend>
-<p><?php PrintSettingCheckbox("Start automatically when FPP starts", "AutoStart", 0, 0, "1", "0", "fpp-FlightMatrix", "", "0"); ?></p>
+<p><?php PrintSettingCheckbox("Start automatically when FPP starts", "AutoStart", 0, 0, "1", "0", "fpp-FlightMatrix", "", "0"); ?> <label for="AutoStart">Start automatically when FPP starts</label></p>
 <p>
 <input type="button" class="buttons" value="Start" onclick="flightmatrixControl('Start');">
 <input type="button" class="buttons" value="Stop" onclick="flightmatrixControl('Stop');">
