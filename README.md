@@ -1,12 +1,3 @@
----
-type: xlights
-project: FlightMatrix
-kind: plugin
-role: Developer
-status: "Active"
-location: Syracuse, UT
----
-
 # fpp-FlightMatrix
 
 Live ADS-B flight display for an FPP matrix. Polls OpenSky for aircraft overhead, optionally
