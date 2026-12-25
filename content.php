@@ -106,6 +106,10 @@ $unitLabel = $currentUnits === "km" ? "kilometers" : "miles";
 <p>Altitude floor (ft): <?php PrintSettingTextSaved("AltFloorFt", 0, 0, 8, 8, "fpp-FlightMatrix", "500"); ?>
    Altitude ceiling (ft): <?php PrintSettingTextSaved("AltCeilingFt", 0, 0, 8, 8, "fpp-FlightMatrix", "45000"); ?><br />
    The ceiling filters out high-altitude overflights that are not worth showing.</p>
+
+<p><?php PrintSettingCheckbox("Prefer commercial airlines over personal aircraft", "PreferAirlines", 0, 0, "1", "0", "fpp-FlightMatrix", "", "0"); ?><br />
+   Airlines and cargo flights come first, even when a small plane is closer. Small planes, private
+   jets and flight schools still show when there is no airline in range. Takes effect on Restart.</p>
 </fieldset>
 </div>
 

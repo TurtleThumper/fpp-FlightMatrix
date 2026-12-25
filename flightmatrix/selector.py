@@ -14,13 +14,35 @@ import time
 from dataclasses import dataclass
 
 from .opensky import Aircraft, bearing_deg, haversine_km
+from .render import airline_code
 
 # A challenger has to be this much closer before it takes the display over.
 SWITCH_MARGIN_KM = 5.0
 # How long the current aircraft may go unreported before it is dropped.
 GRACE_SEC = 30.0
 
+# Operators whose callsigns look like an airline's (EJA512) but are not one, from
+# the FAA's list of designators. Anything not listed counts as an airline.
+NOT_AIRLINES = frozenset((
+    # private jets, charter and aircraft management
+    "ASP", "CBC", "CNS", "CTF", "CYO", "EJA", "EJM", "FWK", "HUE", "JCY", "JRE", "JTL", "KFB",
+    "KNT", "KOW", "LXJ", "MVJ", "PFT", "PGR", "SAH", "SBE", "SIS", "SWW", "SYB", "TCN", "TIV",
+    "TTE", "TWY", "VJA", "VJT", "WUP", "XFL", "XLJ", "XSR", "YEL",
+    # companies flying their own aircraft
+    "IDD", "LBQ", "PWR", "SGO",
+    # flight schools, and services that lend private flights a callsign
+    "CXK", "DCM", "EPI", "FFL",
+    # government, military, firefighting and volunteers
+    "ADA", "CAP", "NGF", "PAT", "RCH", "TKR", "XCN",
+))
+
 log = logging.getLogger(__name__)
+
+
+def is_airline(ac: Aircraft) -> bool:
+    """Passenger or cargo airline, going by the callsign. Tail numbers are not."""
+    code = airline_code(ac.callsign or "")
+    return bool(code) and code not in NOT_AIRLINES
 
 
 @dataclass
@@ -30,6 +52,9 @@ class SelectorConfig:
     radius_km: float
     alt_floor_ft: float
     alt_ceiling_ft: float
+    # An airline in range always beats anything else, however close. Distance
+    # still decides between two aircraft of the same kind.
+    prefer_airlines: bool = False
 
 
 class Selector:
@@ -37,7 +62,7 @@ class Selector:
         self.config = config
         self.current: Aircraft | None = None
         self._last_seen: float = 0.0
-        # Everything else in range, nearest first, for walls with room to list it.
+        # Everything else in range, best first, for walls with room to list it.
         self.others: list[Aircraft] = []
         self._others_seen: float = 0.0
 
@@ -67,8 +92,13 @@ class Selector:
 
     def _candidates(self, aircraft: list[Aircraft]) -> list[Aircraft]:
         candidates = [ac for ac in (self._annotate(a) for a in aircraft) if self._eligible(ac)]
-        candidates.sort(key=lambda a: a.distance_km)
+        # Best first, which with prefer_airlines puts every airline ahead of the
+        # rest. The list of other flights is in this order too.
+        candidates.sort(key=lambda a: (not self._preferred(a), a.distance_km))
         return candidates
+
+    def _preferred(self, ac: Aircraft) -> bool:
+        return self.config.prefer_airlines and is_airline(ac)
 
     def _update_others(self, candidates: list[Aircraft], now: float) -> None:
         # An empty poll is as likely a failed one as an empty sky, so hold the
@@ -95,18 +125,23 @@ class Selector:
         if not candidates:
             return
 
-        nearest = candidates[0]
+        best = candidates[0]
         if self.current is None:
-            self.current = nearest
+            self.current = best
             self._last_seen = now
-            log.info("Now tracking %s at %.1f km", self._label(nearest), nearest.distance_km)
-        elif (nearest.icao24 != self.current.icao24
-                and nearest.distance_km < self.current.distance_km - SWITCH_MARGIN_KM):
+            log.info("Now tracking %s at %.1f km", self._label(best), best.distance_km)
+        elif best.icao24 != self.current.icao24 and self._displaces(best, self.current):
             log.info("Switching from %s (%.1f km) to %s (%.1f km)",
                      self._label(self.current), self.current.distance_km,
-                     self._label(nearest), nearest.distance_km)
-            self.current = nearest
+                     self._label(best), best.distance_km)
+            self.current = best
             self._last_seen = now
+
+    def _displaces(self, challenger: Aircraft, current: Aircraft) -> bool:
+        if self._preferred(challenger) != self._preferred(current):
+            # One is an airline and the other is not. No distance margin needed.
+            return self._preferred(challenger)
+        return challenger.distance_km < current.distance_km - SWITCH_MARGIN_KM
 
     @staticmethod
     def _label(ac: Aircraft) -> str:

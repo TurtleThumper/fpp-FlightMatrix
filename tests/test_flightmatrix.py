@@ -32,7 +32,7 @@ from flightmatrix.opensky import (Aircraft, OpenSky, OpenSkyRateLimited, bearing
                                   bounding_box, haversine_km)
 from flightmatrix.render import Renderer, airline_code, compass, format_altitude, plan_layout, scroll_offset
 from flightmatrix.santa import Santa, SantaDemo, SantaTracker, portrait
-from flightmatrix.selector import Selector, SelectorConfig
+from flightmatrix.selector import Selector, SelectorConfig, is_airline
 from flightmatrix.settings import Settings
 
 
@@ -472,6 +472,76 @@ class TestSelector(unittest.TestCase):
         self.sel.update([aircraft("bbb", 41.2)], now=self.t + 200)
         self.assertEqual(self.sel.current.icao24, "bbb")
         self.assertEqual(self.sel.others, [])
+
+
+def airline_aircraft(icao: str, lat: float, callsign: str = "DAL123") -> Aircraft:
+    # aircraft()'s own "CS" + icao callsign deliberately does not look like an
+    # airline's. This one does.
+    ac = aircraft(icao, lat)
+    ac.callsign = callsign
+    return ac
+
+
+class TestSelectorPreferAirlines(unittest.TestCase):
+    """Most of these are Kyle Grymonprez's, from pull request #1."""
+
+    def setUp(self):
+        self.sel = Selector(SelectorConfig(41.0, -112.0, 40, 500, 45000, prefer_airlines=True))
+        self.t = 1000.0
+
+    def test_off_by_default_lets_a_closer_ga_aircraft_win(self):
+        self.assertFalse(Settings({}).bool("PreferAirlines"))
+        sel = Selector(SelectorConfig(41.0, -112.0, 40, 500, 45000))
+        got = sel.update([aircraft("ggg", 41.02), airline_aircraft("aaa", 41.2)], now=self.t)
+        self.assertEqual(got.icao24, "ggg")
+
+    def test_initial_pick_prefers_a_farther_airline_over_a_closer_ga(self):
+        got = self.sel.update([aircraft("ggg", 41.02), airline_aircraft("aaa", 41.2)], now=self.t)
+        self.assertEqual(got.icao24, "aaa")
+
+    def test_airline_displaces_a_tracked_ga_aircraft_regardless_of_distance(self):
+        self.sel.update([aircraft("ggg", 41.02)], now=self.t)
+        got = self.sel.update([aircraft("ggg", 41.02), airline_aircraft("aaa", 41.3)],
+                              now=self.t + 15)
+        self.assertEqual(got.icao24, "aaa")
+
+    def test_ga_never_displaces_a_tracked_airline_aircraft(self):
+        self.sel.update([airline_aircraft("aaa", 41.2)], now=self.t)
+        got = self.sel.update([airline_aircraft("aaa", 41.2), aircraft("ggg", 41.005)],
+                              now=self.t + 15)
+        self.assertEqual(got.icao24, "aaa")
+        # Nor during a missed report, while the airline is only being held.
+        got = self.sel.update([aircraft("ggg", 41.005)], now=self.t + 30)
+        self.assertEqual(got.icao24, "aaa")
+
+    def test_falls_back_to_ga_when_nothing_commercial_is_in_range(self):
+        got = self.sel.update([aircraft("ggg", 41.02)], now=self.t)
+        self.assertEqual(got.icao24, "ggg")
+
+    def test_a_decisively_closer_airline_still_takes_over_from_another_airline(self):
+        self.sel.update([airline_aircraft("aaa", 41.1, "DAL123")], now=self.t)
+        got = self.sel.update([airline_aircraft("aaa", 41.3, "DAL123"),
+                               airline_aircraft("bbb", 41.005, "SKW456")], now=self.t + 15)
+        self.assertEqual(got.icao24, "bbb")
+
+    def test_a_marginally_closer_airline_does_not_steal_the_display(self):
+        self.sel.update([airline_aircraft("aaa", 41.1, "DAL123")], now=self.t)
+        got = self.sel.update([airline_aircraft("aaa", 41.1, "DAL123"),
+                               airline_aircraft("bbb", 41.09, "SKW456")], now=self.t + 15)
+        self.assertEqual(got.icao24, "aaa")
+
+    def test_private_jets_and_flight_schools_are_not_airlines(self):
+        for callsign in ("DAL123", "UPS2844", "AIP51", "SKW3828"):
+            self.assertTrue(is_airline(airline_aircraft("aaa", 41.1, callsign)), callsign)
+        for callsign in ("EJA512", "CXK416", "TKR911", "LXJ400", "N355TH", "BLADE5", "", "2282"):
+            self.assertFalse(is_airline(airline_aircraft("aaa", 41.1, callsign)), callsign)
+
+    def test_the_list_puts_airlines_first_too(self):
+        self.sel.update([airline_aircraft("cur", 41.05), aircraft("ggg", 41.06),
+                         airline_aircraft("jet", 41.07, "EJA512"),
+                         airline_aircraft("far", 41.3, "SKW456"),
+                         airline_aircraft("mid", 41.2, "UAL88")], now=self.t)
+        self.assertEqual([a.icao24 for a in self.sel.others], ["mid", "far", "ggg", "jet"])
 
 
 class TestAeroAPI(unittest.TestCase):

@@ -181,6 +181,10 @@ fields auto-save when they lose focus.
    everything including nearby general-aviation traffic, which usually has no filed route so
    the route line falls back to the origin airport or country. Raising it (~10000 ft) makes
    the wall favor airliners, which carry the airline, route and aircraft type. Tune to taste.
+   Or tick **Prefer commercial airlines over personal aircraft**, a gentler way to the same end:
+   an airline or cargo flight in range always takes the display, even from something closer, and
+   small planes, private jets and flight schools still show when there is no airline around.
+   Off by default.
 5. **OpenSky.** Since 2026-03-18 basic auth is gone; it is OAuth2 client credentials now.
    Create an API client on your OpenSky account page and paste the client id and secret.
    Blank falls back to anonymous access (~400 credits/day), which will not sustain a
@@ -213,7 +217,7 @@ python3 -m flightmatrix.render --dump /tmp/frame.png
 python3 -m flightmatrix.render --dump /tmp/scrolled.png --seconds 3
 python3 -m flightmatrix.render --dump /tmp/wall.png --width 320 --height 192
 
-# offline test suite, 142 tests, no network and no FPP
+# offline test suite, 151 tests, no network and no FPP
 python3 -m unittest discover -s tests -t .
 ```
 
@@ -278,6 +282,7 @@ Stored in `/home/fpp/media/config/plugin.fpp-FlightMatrix`:
 | `Units` | `mi` or `km` |
 | `Radius` | search radius, in `Units` (legacy `RadiusKm` still honoured) |
 | `AltFloorFt`, `AltCeilingFt` | altitude band to show |
+| `PreferAirlines` | `1` puts airlines ahead of small planes, however close; default `0` |
 | `Fps` | render frame rate (scroll smoothness only) |
 | `Brightness` | output brightness 1-100% (default 100); dims everything FlightMatrix draws |
 | `AccentColor`, `TextColor` | hex colors |
@@ -323,7 +328,7 @@ flightmatrix/font.py        the bitmap fonts and bearing arrows
 flightmatrix/render.py      frame composition, stdlib only
 flightmatrix/output.py      the shared-memory writer
 flightmatrix/daemon.py      the loop; writes its own pid file
-tests/                    offline tests (142)
+tests/                    offline tests (151)
 ```
 
 ## FPP compatibility notes

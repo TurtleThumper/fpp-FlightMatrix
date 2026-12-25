@@ -71,7 +71,8 @@ class FlightMatrix:
             longitude=cfg.float("Longitude"),
             radius_km=self.radius_km,
             alt_floor_ft=cfg.float("AltFloorFt"),
-            alt_ceiling_ft=cfg.float("AltCeilingFt")))
+            alt_ceiling_ft=cfg.float("AltCeilingFt"),
+            prefer_airlines=cfg.bool("PreferAirlines")))
         self.aero = AeroAPI(
             api_key=cfg.str("AeroApiKey"),
             cache_dir=cache_dir(),
