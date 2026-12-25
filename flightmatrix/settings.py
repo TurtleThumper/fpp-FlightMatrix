@@ -149,6 +149,15 @@ class Settings:
             return False
         return default
 
+    def overlay_model(self) -> str:
+        """The overlay model to draw on, which there always has to be one of.
+
+        The Setup page used to offer a "-- none --" entry that saved that text as
+        the model name, so installs exist with it in their settings file.
+        """
+        value = self.str("OverlayModel").strip()
+        return DEFAULTS["OverlayModel"] if value in ("", "-- none --") else value
+
     # -- units ------------------------------------------------------------
 
     def units(self) -> str:

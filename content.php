@@ -5,7 +5,7 @@
 // are read back by the Python daemon through settings.py.  Nothing here restarts
 // fppd - the daemon rereads its settings on the Restart button below.
 
-$overlayModels = Array("" => "-- none --");
+$overlayModels = Array();
 $modelJson = @file_get_contents('http://127.0.0.1/api/overlays/models');
 if ($modelJson !== false) {
     $models = json_decode($modelJson, true);
@@ -22,6 +22,9 @@ if ($modelJson !== false) {
         $overlayModels[$label] = $m['Name'];
     }
 }
+// fppd may be restarting. Offer the usual model rather than an empty list.
+if (empty($overlayModels))
+    $overlayModels["LED Panels"] = "LED Panels";
 
 $idleModes = Array(
     "Blank the panel"          => "blank",

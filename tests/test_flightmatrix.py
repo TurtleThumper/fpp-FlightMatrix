@@ -61,6 +61,12 @@ class TestSettings(unittest.TestCase):
         cfg = Settings.load(self.path / "nope")
         self.assertEqual(cfg.str("IdleMode"), "blank")
 
+    def test_no_overlay_model_means_the_panel(self):
+        for value in ("", "-- none --"):
+            self.assertEqual(Settings({"OverlayModel": value}).overlay_model(), "LED Panels")
+        self.assertEqual(Settings({}).overlay_model(), "LED Panels")
+        self.assertEqual(Settings({"OverlayModel": "Wall 2"}).overlay_model(), "Wall 2")
+
     def test_bad_values_fall_back(self):
         self.path.write_text('Fps = "banana"\nAccentColor = "nonsense"\n')
         cfg = Settings.load(self.path)

@@ -98,7 +98,7 @@ function fppFlightMatrixStatus() {
     $result = array(
         'running' => false,
         'pid' => 0,
-        'overlay_model' => $model === false ? '' : $model,
+        'overlay_model' => in_array($model, array(false, '', '-- none --'), true) ? 'LED Panels' : $model,
         'flight' => '',
         'distance' => '',
         'location' => fppFlightMatrixLocationLabel(),

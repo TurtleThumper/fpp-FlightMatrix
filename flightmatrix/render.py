@@ -540,7 +540,7 @@ def _main() -> int:
         from .settings import Settings
 
         cfg = Settings.load()
-        out = OverlayOutput(cfg.str("OverlayModel"))
+        out = OverlayOutput(cfg.overlay_model())
         out.open()
         renderer = Renderer(out.width, out.height)
         out.enable()

@@ -184,7 +184,7 @@ python3 -m flightmatrix.render --dump /tmp/frame.png
 python3 -m flightmatrix.render --dump /tmp/scrolled.png --seconds 3
 python3 -m flightmatrix.render --dump /tmp/wall.png --width 320 --height 192
 
-# offline test suite, 101 tests, no network and no FPP
+# offline test suite, 102 tests, no network and no FPP
 python3 -m unittest discover -s tests -t .
 ```
 
@@ -279,7 +279,7 @@ flightmatrix/font.py        the bitmap fonts and bearing arrows
 flightmatrix/render.py      frame composition, stdlib only
 flightmatrix/output.py      the shared-memory writer
 flightmatrix/daemon.py      the loop; writes its own pid file
-tests/                    offline tests (101)
+tests/                    offline tests (102)
 ```
 
 ## FPP 9.5.x compatibility notes

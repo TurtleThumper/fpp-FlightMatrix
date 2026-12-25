@@ -71,7 +71,7 @@ class FlightMatrix:
             max_entries=cfg.int("AeroApiMaxEntries", 10000),
             enabled=cfg.bool("AeroApiEnabled"))
 
-        self.output = OverlayOutput(cfg.str("OverlayModel"), session=self.session,
+        self.output = OverlayOutput(cfg.overlay_model(), session=self.session,
                                     brightness=cfg.int("Brightness", 100))
         self.renderer: Renderer | None = None
 
@@ -104,7 +104,7 @@ class FlightMatrix:
     def write_state(self, ac=None) -> None:
         state = {
             "pid": os.getpid(),
-            "overlay_model": self.cfg.str("OverlayModel"),
+            "overlay_model": self.cfg.overlay_model(),
             "flight": "",
             "distance": "",
             "last_poll": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.last_poll))
@@ -230,7 +230,7 @@ class FlightMatrix:
             log.warning("Could not write the pid file: %s", exc)
 
         log.info("FlightMatrix starting, model=%s poll=%ss fps=%s",
-                 self.cfg.str("OverlayModel"), self.poll_interval, self.cfg.int("Fps", 20))
+                 self.cfg.overlay_model(), self.poll_interval, self.cfg.int("Fps", 20))
 
         try:
             self.attach()
