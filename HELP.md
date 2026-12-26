@@ -18,7 +18,7 @@ The log is `plugin-fpp-FlightMatrix.log`, in FPP's File Manager under Logs.
 | Panel black, Status says running | [Black after changing the panel layout](#panel-goes-black-after-changing-the-panel-layout) |
 | Error mentions `-- none --` | [Overlay model not available](#overlay-model----none----not-available) |
 | Panels in the wrong order or upside down | [Panels in the wrong place](#panels-in-the-wrong-place) |
-| `CHECK CLOCK`, `OPENSKY LIMIT`, `OFF HOURS`, `NO TRAFFIC` | [Messages on the panel](#messages-on-the-panel) |
+| `CHECK CLOCK`, `NO NETWORK`, `OPENSKY LIMIT`, `OFF HOURS`, `NO TRAFFIC` | [Messages on the panel](#messages-on-the-panel) |
 | Flights without a route | [Missing routes](#missing-routes) |
 | `SET LOCATION`, or Status says no location | [Set your location](#set-your-location) |
 | A button says FPP could not run the command | [Buttons do nothing](#buttons-do-nothing) |
@@ -96,6 +96,7 @@ These appear when the idle mode is set to show a clock.
 | `NO TRAFFIC` | Nothing in range | Widen the radius or altitude band if you expected something |
 | `OFF HOURS` | Outside your active hours | Change the active hours on Setup |
 | `OPENSKY LIMIT` | OpenSky's daily budget is used up | Wait for it to reset, keep the poll interval at 30 or more, and set active hours |
+| `NO NETWORK` | The FPP cannot reach the internet | Check its cable or Wi-Fi, and your router. Flights come back by themselves within about a minute |
 | `CHECK CLOCK` | The FPP's date is wrong, so secure connections fail | In FPP Settings > Time, set the NTP server to a plain hostname such as `pool.ntp.org`, without `https://` |
 
 `CHECK CLOCK` can also show briefly after power-up, until the clock syncs.

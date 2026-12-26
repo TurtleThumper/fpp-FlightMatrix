@@ -24,6 +24,15 @@ MS_TO_KT = 1.94384
 log = logging.getLogger(__name__)
 
 
+def network_down(exc: requests.RequestException) -> bool:
+    """Whether this FPP is offline, as opposed to OpenSky being down or refusing us.
+
+    requests has no exception for it, so go by the system's own words."""
+    return isinstance(exc, requests.ConnectionError) and any(words in str(exc) for words in (
+        "Temporary failure in name resolution", "Name or service not known",
+        "Network is unreachable", "No route to host"))
+
+
 def describe_error(exc: requests.RequestException) -> str:
     """What went wrong, in words. The exception's own text has the whole URL in it,
     and that says where the user lives."""

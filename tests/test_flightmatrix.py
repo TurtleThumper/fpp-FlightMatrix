@@ -517,6 +517,27 @@ class TestClockError(unittest.TestCase):
         fm.draw(0.0)
         self.assertEqual(labels, ["CHECK CLOCK"])
 
+    def test_panel_says_no_network_only_when_offline(self):
+        pool = "HTTPSConnectionPool(host='opensky-network.org', port=443): Max retries exceeded: "
+        for text, label in (
+                (pool + "[Errno -3] Temporary failure in name resolution", "NO NETWORK"),
+                (pool + "[Errno -2] Name or service not known", "NO NETWORK"),
+                (pool + "[Errno 101] Network is unreachable", "NO NETWORK"),
+                (pool + "[Errno 113] No route to host", "NO NETWORK"),
+                (pool + "[Errno 111] Connection refused", None)):  # OpenSky's trouble, not ours
+            fm = self._poll(requests.exceptions.ConnectionError(text))
+            labels = []
+            fm.renderer = type("R", (), {
+                "render_idle": lambda self, mode, now, label=None: labels.append(label)})()
+            fm.output = type("O", (), {"enable": lambda self: None,
+                                       "push": lambda self, frame: None})()
+            fm.draw(0.0)
+            self.assertEqual(labels, [label], text)
+
+    def test_no_network_clears_once_it_is_back(self):
+        fm = self._poll(requests.exceptions.ConnectionError("[Errno 101] Network is unreachable"), [])
+        self.assertFalse(fm.offline)
+
 
 class TestSelector(unittest.TestCase):
     def setUp(self):

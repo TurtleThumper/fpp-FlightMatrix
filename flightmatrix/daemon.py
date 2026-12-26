@@ -21,7 +21,7 @@ from . import migrate
 from .aeroapi import AeroAPI, FlightInfo
 from .auth import OpenSkyAuth
 from .logos import Logo, Logos
-from .opensky import Aircraft, OpenSky, OpenSkyRateLimited, describe_error
+from .opensky import Aircraft, OpenSky, OpenSkyRateLimited, describe_error, network_down
 from .output import OverlayError, OverlayOutput
 from .render import Renderer, Theme, airline_code
 from .santa import Santa, SantaDemo, SantaTracker
@@ -122,6 +122,8 @@ class FlightMatrix:
         # Set when OpenSky's certificate looks "not yet valid", which means this
         # board's clock is behind rather than anything being wrong at OpenSky.
         self.clock_wrong = False
+        # Set when this FPP cannot reach the internet at all.
+        self.offline = False
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -178,6 +180,7 @@ class FlightMatrix:
     def poll(self) -> None:
         self.last_poll = time.time()
         self.clock_wrong = False
+        self.offline = False
         try:
             aircraft = self.sky.fetch()
             self.last_error = ""
@@ -201,6 +204,7 @@ class FlightMatrix:
                     "Check the NTP server in FPP Settings > Time: use a plain hostname "
                     "such as pool.ntp.org, without https://")
             else:
+                self.offline = network_down(exc)
                 self.last_error = f"OpenSky: {describe_error(exc)}"
             log.warning("OpenSky poll failed: %s", self.last_error)
             # Feed the selector nothing rather than returning early, so the grace
@@ -412,7 +416,7 @@ class FlightMatrix:
             frame = self.renderer.render_santa(self.santa, now)
         elif current is None:
             # Distinguish "genuinely nothing overhead" from off-hours, a wrong
-            # clock or OpenSky rate-limiting us - all would look like empty sky.
+            # clock, no network or OpenSky rate-limiting us - all would look like empty sky.
             if not self.located:
                 label = "SET LOCATION"
             elif off_hours:
@@ -421,6 +425,8 @@ class FlightMatrix:
                 label = "OPENSKY LIMIT"
             elif self.clock_wrong:
                 label = "CHECK CLOCK"
+            elif self.offline:
+                label = "NO NETWORK"
             else:
                 label = None
             frame = self.renderer.render_idle(idle_mode, now, label=label)
