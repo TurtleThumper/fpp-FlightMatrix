@@ -67,7 +67,7 @@
         {
             "minFPPVersion": "10.0",
             "maxFPPVersion": "0",
-            "branch": "listing-prep",
+            "branch": "main",
             "sha": "",
             "platforms": [
                 "Raspberry Pi",
