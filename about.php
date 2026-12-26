@@ -8,8 +8,8 @@ aircraft in range, optionally enriches it with airline and route data from Fligh
 AeroAPI, and renders the result into a Pixel Overlay Model.</p>
 
 <h3>Setup</h3>
-<p>Everything is on <b>FlightMatrix - Setup</b>. There is no Save button; fields auto-save when
-they lose focus.</p>
+<p>Everything is on <b>FlightMatrix - Setup</b>. Fields save when you leave them,
+except the API keys: each of those has its own <b>Save</b> button.</p>
 <ol>
 <li>Pick the <b>Pixel Overlay Model</b> for your panel. On a PocketScroller this is the
     auto-created <code>LED Panels</code> model (the default). Verify the geometry:

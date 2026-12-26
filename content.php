@@ -77,7 +77,7 @@ function flightmatrixCredentialField($name, $label) {
    <input type='password' id='$name' class='fwCredential' size='40' maxlength='256' autocomplete='new-password' style='max-width: 100%;'>
    <input type='button' class='buttons' value='Save' onclick=\"flightmatrixSaveCredential('$name');\">
    <input type='button' class='buttons' value='Remove' onclick=\"flightmatrixSaveCredential('$name', true);\">
-   <span id='{$name}State'></span></p>\n";
+   <span id='{$name}State' role='status'></span></p>\n";
 }
 ?>
 
@@ -166,7 +166,7 @@ function flightmatrixCredentialField($name, $label) {
 <legend>OpenSky (positions)</legend>
 <p>OpenSky is the ADS-B position source. Since 2026-03-18 it requires OAuth2 client
    credentials. Create an API client on your OpenSky account page and save both values below. They are
-   kept on this FPP and never shown again.
+   kept on this FPP and never shown again: dots in a box mean a value is saved.
    Leaving them blank falls back to anonymous access, which is capped at roughly 400 requests
    per day and will not sustain a continuous display.</p>
 <?php flightmatrixCredentialField("OpenSkyClientId", "Client ID"); ?>
@@ -278,7 +278,17 @@ function flightmatrixDetectWall() {
 $(document).ready(function () {
     flightmatrixDetectWall();
     $('#OverlayModel').on('change', flightmatrixDetectWall);
-    $.getJSON('api/plugin/fpp-FlightMatrix/credentials').done(flightmatrixShowCredentials);
+    $.getJSON('api/plugin/fpp-FlightMatrix/credentials').done(function (saved) {
+        $('.fwCredential').each(function () {
+            flightmatrixShowCredential(this.id, saved[this.id]);
+        });
+    });
+    $('.fwCredential').on('keydown', function (e) {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            flightmatrixSaveCredential(this.id);
+        }
+    });
 });
 
 function flightmatrixUnitsChanged() {
@@ -294,27 +304,35 @@ function flightmatrixWhy(xhr) {
     return (xhr.responseJSON && xhr.responseJSON.message) || (xhr.status + ' ' + xhr.statusText);
 }
 
-function flightmatrixShowCredentials(saved) {
-    $('.fwCredential').each(function () {
-        $('#' + this.id + 'State').text(saved[this.id] ? 'Saved' : 'Not set');
-    });
+// The key itself never comes back from FPP, so dots stand in for a saved one.
+function flightmatrixShowCredential(name, saved) {
+    $('#' + name).val('').attr('placeholder', saved ? '\u2022'.repeat(24) : 'Not set');
+    flightmatrixCredentialState(name, saved ? 'Saved' : 'Not set');
+}
+
+function flightmatrixCredentialState(name, text, color) {
+    $('#' + name + 'State').text(text).removeClass('text-success text-danger fw-bold')
+        .addClass(color ? color + ' fw-bold' : '');
 }
 
 function flightmatrixSaveCredential(name, remove) {
     var field = $('#' + name), value = remove ? '' : $.trim(field.val());
     if (!remove && value === '') {
-        $('#' + name + 'State').text('Paste the value first.');
+        flightmatrixCredentialState(name, 'Paste the new value first.', 'text-danger');
         return;
     }
     if (remove && !confirm('Remove the saved value?'))
         return;
+    flightmatrixCredentialState(name, 'Saving...');
     flightmatrixPost('credentials', { name: name, value: value })
         .done(function (saved) {
-            field.val('');
-            flightmatrixShowCredentials(saved);
-            $('#' + name + 'State').append('. Press Restart to use the change.');
+            flightmatrixShowCredential(name, saved[name]);
+            flightmatrixCredentialState(name, (remove ? 'Removed.' : 'Saved.')
+                + ' Press Restart below to use the change.', 'text-success');
         })
-        .fail(function (xhr) { $('#' + name + 'State').text(flightmatrixWhy(xhr)); });
+        .fail(function (xhr) {
+            flightmatrixCredentialState(name, 'Not saved: ' + flightmatrixWhy(xhr), 'text-danger');
+        });
 }
 
 function flightmatrixClearCache() {

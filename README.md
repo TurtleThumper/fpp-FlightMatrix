@@ -154,8 +154,8 @@ uses new AeroAPI queries. **Reinstall** keeps them on FPP 10.4 and later.
 
 ## Setup
 
-All configuration is on **Content Setup > FlightMatrix - Setup**. There is no Save button; FPP
-fields auto-save when they lose focus.
+All configuration is on **Content Setup > FlightMatrix - Setup**. Fields save when
+you leave them, except the API keys: each of those has its own **Save** button.
 
 1. **Overlay model.** Pick it from the dropdown. On a PocketScroller the panel is the
    auto-created `LED Panels` model, which is the default. Check the geometry first:
