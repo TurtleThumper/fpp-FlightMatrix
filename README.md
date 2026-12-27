@@ -46,7 +46,7 @@ Disabled and sequences take the panel straight back.
 ```
 y 0-6     headline, 5x7, accent    DAL 887          ICAO callsign prefix + flight number
 y 9-13    route, 4x5               JFK > SLC         needs AeroAPI
-y 15-19   type and altitude, 4x5   A21N 10900FT      type needs AeroAPI
+y 15-19   type and altitude, 4x5   A21N 10900FT ▲    type needs AeroAPI; ▲ climbing, ▼ descending
 y 21-25   distance and speed, 4x5  21MI 300KT        plus a bearing arrow at the right
 y 30-31   proximity bar            full overhead, empty at the search radius
 ```
@@ -327,7 +327,7 @@ flightmatrix/font.py        the bitmap fonts and bearing arrows
 flightmatrix/render.py      frame composition, stdlib only
 flightmatrix/output.py      sends frames to fppd
 flightmatrix/daemon.py      the loop
-tests/                    offline tests (173)
+tests/                    offline tests (174)
 ```
 
 ## FPP compatibility notes

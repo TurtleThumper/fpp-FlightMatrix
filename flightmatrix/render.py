@@ -397,9 +397,9 @@ class Renderer:
         alt = format_altitude(ac.altitude_ft)
         trend = ""
         if ac.vertical_rate_fpm > 300:
-            trend = " +"
+            trend = "▲"
         elif ac.vertical_rate_fpm < -300:
-            trend = " -"
+            trend = "▼"
         if info.found and info.aircraft_type:
             return f"{info.aircraft_type} {alt}{trend}"
         return f"{alt}{trend}"

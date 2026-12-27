@@ -67,7 +67,8 @@ plugin's commands.</p>
 <p>The headline is the airline callsign as flight trackers show it (<code>SKW 3291</code>,
 <code>DAL 887</code>), taken from the ADS-B callsign itself. The route, aircraft type and
 airline detail come from AeroAPI. General-aviation aircraft usually have no filed route, so
-their line falls back to the origin airport or country even with AeroAPI enabled.</p>
+their line falls back to the origin airport or country even with AeroAPI enabled. A triangle after the
+altitude means the aircraft is climbing (&#9650;) or descending (&#9660;).</p>
 
 <h3>Your keys and data</h3>
 <p>API keys are kept in <code>plugindata/fpp-FlightMatrix/</code> on this FPP, not with the other

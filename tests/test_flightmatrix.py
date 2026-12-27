@@ -942,11 +942,19 @@ class TestFonts(unittest.TestCase):
         self.assertEqual(FONT_SMALL.glyph("é"), FONT_4X5[" "])
 
     def test_a_full_detail_line_fits_64px(self):
-        for line in ("SLC > ATL", "B738 FL340 -", "12KM 451KT"):
+        for line in ("SLC > ATL", "B738 FL340▼", "B738 8200FT▲", "12KM 451KT"):
             self.assertLessEqual(FONT_SMALL.text_width(line), 64, line)
 
 
 class TestFormatting(unittest.TestCase):
+    def test_climb_and_descent_are_marked(self):
+        r = Renderer(64, 32)
+        ac = aircraft("1", 41.0)
+        ac.altitude_ft = 8200
+        for rate, line in ((900, "8200FT▲"), (-900, "8200FT▼"), (0, "8200FT"), (-300, "8200FT")):
+            ac.vertical_rate_fpm = rate
+            self.assertEqual(r._detail(ac, FlightInfo(callsign="DAL1")), line)
+
     def test_altitude(self):
         self.assertEqual(format_altitude(34000), "FL340")
         self.assertEqual(format_altitude(8237), "8200FT")
@@ -1239,14 +1247,14 @@ class TestSinglePanelUnchanged(unittest.TestCase):
         self.assertEqual(hashlib.sha256(frame).hexdigest()[:16], expected)
 
     def test_flight(self):
-        self.check(Renderer(64, 32).render_flight(sample(), INFO, now=0.0), "77f73ea1bb68ae53")
+        self.check(Renderer(64, 32).render_flight(sample(), INFO, now=0.0), "2fa3d6fdb2642212")
         # A lone panel has nowhere to list other flights.
         self.check(Renderer(64, 32).render_flight(sample(), INFO, now=0.0, others=OTHERS),
-                   "77f73ea1bb68ae53")
+                   "2fa3d6fdb2642212")
 
     def test_mid_scroll(self):
         self.check(Renderer(64, 32).render_flight(sample(), FlightInfo("DAL1234"), now=3.0),
-                   "64c7ebc3b4351e3b")
+                   "7575ff27e2824d0e")
 
     def test_clock(self):
         now = time.mktime((2026, 2, 1, 19, 40, 0, 0, 0, -1))

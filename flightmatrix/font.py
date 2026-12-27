@@ -77,6 +77,11 @@ FONT_4X5 = {
     "(": ("..#.", ".#..", ".#..", ".#..", "..#."),
     ")": (".#..", "..#.", "..#.", "..#.", ".#.."),
     "=": ("....", "###.", "....", "###.", "...."),
+    # Climbing and descending. Solid, because an open "v" reads as the letter. The
+    # two blank columns stand in for a space, which would be wide enough to make
+    # "B738 8200FT" with a triangle scroll on a 64px panel.
+    "▲": (".......", "....#..", "...###.", "..#####", "......."),
+    "▼": (".......", "..#####", "...###.", "....#..", "......."),
 }
 
 FONT_5X7 = {
