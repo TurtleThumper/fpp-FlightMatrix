@@ -8,8 +8,8 @@
 # and the test pattern take turns through a lock (flightmatrix/turn.py), so a
 # restart is safe while the old daemon is still letting go of the panel.
 #
-# Must run as root, which is how fppd runs commands and hooks: the panel's
-# shared-memory buffer belongs to root.
+# fppd runs commands and hooks as root, but nothing here needs it. The daemon and
+# the test pattern run as the fpp user, with no way back to root through sudo.
 #
 # Usage: flightmatrixctl.sh {start|stop|restart|status|test}
 
@@ -34,10 +34,24 @@ is_running() {
     is_flightmatrix "$(cat "$PIDFILE" 2>/dev/null)"
 }
 
-need_root() {
-    if [ "$(id -u)" -ne 0 ]; then
-        echo "This has to run as root. Use the FlightMatrix commands in FPP instead."
-        exit 1
+# Run something as the fpp user, whoever is asking.
+as_fpp() {
+    if [ "$(id -u)" -eq 0 ]; then
+        HOME="$(getent passwd "$FPPUSER" | cut -d: -f6)" setpriv --reuid "$FPPUSER" \
+            --regid "$FPPGROUP" --init-groups --no-new-privs "$@"
+    else
+        "$@"
+    fi
+}
+
+# The daemon was root up to 1.4.0, and could not now write the files it left.
+hand_over_files() {
+    as_fpp mkdir -p "$DATA_DIR"
+    if [ "$(id -u)" -eq 0 ]; then
+        chown -Rh "$FPPUSER:$FPPGROUP" "$DATA_DIR"
+        for file in "$LOGFILE"*; do
+            [ -e "$file" ] && chown -h "$FPPUSER:$FPPGROUP" "$file"
+        done
     fi
 }
 
@@ -47,12 +61,13 @@ do_start() {
         return 0
     fi
     cd "$PLUGIN_DIR" || exit 1
-    mkdir -p "$DATA_DIR"
+    hand_over_files
     # exec keeps the pid, so the one written here is the daemon's. The daemon
     # opens its own log; this redirect only catches a crash before it does.
-    PIDFILE="$PIDFILE" PYTHON="$PYTHON" setsid bash -c \
-        'echo $$ > "$PIDFILE"; exec "$PYTHON" -m flightmatrix.daemon' \
-        < /dev/null >> "$LOGFILE" 2>&1 &
+    export PIDFILE PYTHON LOGFILE
+    as_fpp setsid bash -c \
+        'exec >> "$LOGFILE" 2>&1; echo $$ > "$PIDFILE"; exec "$PYTHON" -m flightmatrix.daemon' \
+        < /dev/null > /dev/null 2>&1 &
     echo "FlightMatrix starting"
 }
 
@@ -81,16 +96,19 @@ do_test() {
     # The pattern stays up until something else draws, so flights have to stop.
     do_stop
     cd "$PLUGIN_DIR" || exit 1
-    setsid "$PYTHON" -m flightmatrix.render --test-pattern \
-        < /dev/null >> "$LOGFILE" 2>&1 &
+    hand_over_files
+    export PYTHON LOGFILE
+    as_fpp setsid bash -c \
+        'exec >> "$LOGFILE" 2>&1; exec "$PYTHON" -m flightmatrix.render --test-pattern' \
+        < /dev/null > /dev/null 2>&1 &
     echo "Test pattern on its way"
 }
 
 case "$1" in
-    start)   need_root; do_start ;;
-    stop)    need_root; do_stop ;;
-    restart) need_root; do_stop; do_start ;;
-    test)    need_root; do_test ;;
+    start)   do_start ;;
+    stop)    do_stop ;;
+    restart) do_stop; do_start ;;
+    test)    do_test ;;
     status)
         if is_running; then
             echo "running (pid $(cat "$PIDFILE"))"

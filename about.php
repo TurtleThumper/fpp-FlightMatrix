@@ -57,12 +57,11 @@ shows a recording of his 2026 flight on any day. Not affiliated with NORAD.</p>
 away; starting takes a few more seconds.</p>
 
 <h3>How it draws</h3>
-<p>FlightMatrix writes RGB pixels straight into the overlay model's shared-memory buffer
-(<code>/dev/shm/FPP-Model-Overlay-Buffer-&lt;model&gt;</code>) and sets the dirty flag, which is
-the supported path for external programs. It does not touch channel data directly and does
+<p>FlightMatrix sends each frame to FPP's own overlay API
+(<code>PUT /api/overlays/model/&lt;model&gt;/data</code>) and FPP draws it. It does not touch channel data directly and does
 not restart <code>fppd</code>. When the model state is set back to Disabled, sequences take the
-panel back. The daemon runs as root because fppd creates the buffer as root. FPP starts it
-through the plugin's commands.</p>
+panel back. The daemon runs as the <code>fpp</code> user, not root. FPP starts it through the
+plugin's commands.</p>
 
 <h3>What each line shows</h3>
 <p>The headline is the airline callsign as flight trackers show it (<code>SKW 3291</code>,

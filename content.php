@@ -122,8 +122,8 @@ function flightmatrixCredentialField($name, $label) {
 <fieldset>
 <legend>Display</legend>
 <p>Pixel Overlay Model: <?php PrintSettingSelect("OverlayModel", "OverlayModel", 0, 0, "LED Panels", $overlayModels, "fpp-FlightMatrix"); ?><br />
-   Create the model first under Input/Output Setup &gt; Pixel Overlay Models. FlightMatrix writes
-   into the model's shared-memory overlay buffer, so the model geometry must match the panel.</p>
+   Create the model first under Input/Output Setup &gt; Pixel Overlay Models. FlightMatrix fills
+   the whole model, so the model geometry must match the panel.</p>
 <p>Detected wall: <strong id="fwWall">checking...</strong><br />
    Set the panel type (P5, P10) and how many wide and tall under Input/Output Setup &gt; Channel
    Outputs &gt; LED Panels, then restart FPPD. FlightMatrix picks up the size from there and scales

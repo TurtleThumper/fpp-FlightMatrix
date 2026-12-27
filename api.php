@@ -4,7 +4,7 @@
  *
  * FPP loads this file on every API request, so it only declares functions, all
  * prefixed. Starting and stopping is not here: the pages use FPP's Command API,
- * which runs the plugin's commands as root. Nothing here returns a credential.
+ * which runs the plugin's commands. Nothing here returns a credential.
  */
 
 function getEndpointsfppFlightMatrix() {

@@ -316,6 +316,106 @@ class TestOverlayOutput(unittest.TestCase):
         self.assertEqual(OverlayOutput("LED Panels").model_path, "LED%20Panels")
 
 
+class TestPush(unittest.TestCase):
+    """Frames against a stand-in for fppd on a real socket."""
+
+    def setUp(self):
+        import http.server
+        import threading
+        test = self
+        self.frames, self.paths, self.status, self.hang_up = [], [], 200, False
+
+        class Fppd(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_PUT(self):
+                test.paths.append(self.path)
+                test.frames.append(self.rfile.read(int(self.headers["Content-Length"])))
+                self.send_response(test.status)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+                # Close without saying so, as fppd does to an idle connection.
+                self.close_connection = test.hang_up
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fppd)
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+        from unittest import mock
+        with mock.patch("flightmatrix.output.FPPD_ADDRESS", self.server.server_address):
+            self.out = OverlayOutput("LED Panels")
+        self.addCleanup(self.out.close)
+        self.out.width, self.out.height, self.out._attached = 2, 1, True
+        self.now = 100.0
+        self.out._monotonic = lambda: self.now
+
+    def test_sends_the_frame_to_the_overlay(self):
+        self.out.push(b"abcdef")
+        self.assertEqual(self.frames, [b"abcdef"])
+        self.assertTrue(self.paths[0].startswith("/overlays/model/LED%20Panels/data?"))
+        self.assertIn("target=overlay", self.paths[0])
+
+    def test_brightness_is_applied(self):
+        self.out.set_brightness(50)
+        self.out.push(bytes([200] * 6))
+        self.assertEqual(self.frames, [bytes([100] * 6)])
+
+    def test_frame_is_never_mistaken_for_json(self):
+        # fppd skips C isspace() bytes, then looks for a brace.
+        self.out.push(b"{bcdef")
+        self.out.push(b" \t\n\r\x0b{")
+        self.out.push(b"a{cdef")
+        self.assertEqual(self.frames, [b"|bcdef", b" \t\n\r\x0b|", b"a{cdef"])
+
+    def test_unchanged_frame_waits_a_second(self):
+        self.out.push(b"abcdef")
+        self.now += 0.5
+        self.out.push(b"abcdef")
+        self.assertEqual(len(self.frames), 1)
+        self.out.push(b"ABCDEF")
+        self.assertEqual(len(self.frames), 2)
+        self.now += 1.0
+        self.out.push(b"ABCDEF")
+        self.assertEqual(len(self.frames), 3)
+
+    def test_reused_canvas_buffer_still_counts_as_changed(self):
+        canvas = bytearray(b"abcdef")
+        self.out.push(canvas)
+        canvas[0] = 0
+        self.out.push(canvas)
+        self.assertEqual(len(self.frames), 2)
+
+    def test_dropped_connection_is_reopened(self):
+        self.hang_up = True
+        for frame in (b"aaaaaa", b"bbbbbb", b"cccccc"):
+            self.out.push(frame)
+        self.assertEqual(self.frames, [b"aaaaaa", b"bbbbbb", b"cccccc"])
+
+    def test_refused_frame_makes_the_daemon_reattach(self):
+        # What fppd says when the model has changed size. The daemon catches
+        # RequestException and attaches again.
+        self.status = 400
+        with self.assertRaises(requests.RequestException):
+            self.out.push(b"abcdef")
+
+    def test_fppd_down_makes_the_daemon_reattach(self):
+        self.out._http = __import__("http.client").client.HTTPConnection("127.0.0.1", 1, timeout=0.2)
+        with self.assertRaises(requests.RequestException):
+            self.out.push(b"abcdef")
+
+    def test_wrong_size_frame_is_an_error(self):
+        from flightmatrix.output import OverlayError
+        with self.assertRaises(OverlayError):
+            self.out.push(b"abc")
+        self.assertEqual(self.frames, [])
+
+
 class TestGeometry(unittest.TestCase):
     def test_haversine(self):
         self.assertEqual(haversine_km(41.0, -112.0, 41.0, -112.0), 0.0)
@@ -1036,7 +1136,7 @@ class TestDaemonList(unittest.TestCase):
 
 class TestFppdRestart(unittest.TestCase):
     """Saving FPP's LED Panels page restarts fppd in place: same pid, and no
-    plugin hooks run. It comes back with the overlay off and a new buffer, so a
+    plugin hooks run. It comes back with the overlay off, so a
     daemon that does not notice draws into nothing while reporting it is fine."""
 
     def attached(self, uptime):
@@ -1058,11 +1158,7 @@ class TestFppdRestart(unittest.TestCase):
                 return Reply()
         out.session = Session()
         out._monotonic = lambda: clock[0]
-        folder = pathlib.Path(tempfile.mkdtemp())
-        self.path = folder / "buffer"
-        self.path.write_bytes(b"x")
-        out._path, out._map = str(self.path), object()
-        out._inode = os.stat(self.path).st_ino
+        out._attached = True
         out._fppd_start = out._fppd_started()
         return out
 
@@ -1086,9 +1182,9 @@ class TestFppdRestart(unittest.TestCase):
         self.clock[0], out.uptime = 1010.0, None
         self.assertFalse(out.stale())
 
-    def test_removed_buffer_is_stale(self):
+    def test_closed_is_stale(self):
         out = self.attached(100)
-        self.path.unlink()
+        out.close()
         self.assertTrue(out.stale())
 
     def daemon(self, **behaviour):

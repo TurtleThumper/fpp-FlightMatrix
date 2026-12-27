@@ -77,7 +77,7 @@ def log_dir() -> Path:
 
 
 def give_to_fpp(path: Path) -> None:
-    """The daemon is root but FPP's web pages are not, and both use these files."""
+    """The install script is root, but the daemon and FPP's web pages are not."""
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         owner = media_dir().stat()
         os.chown(path, owner.st_uid, owner.st_gid)

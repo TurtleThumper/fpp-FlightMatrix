@@ -57,7 +57,7 @@
         "systemChanges": [
             {
                 "kind": "service",
-                "what": "runs a background program as root while FlightMatrix is on, to draw on the panel"
+                "what": "runs a background program as the fpp user, not root, while FlightMatrix is on, to draw on the panel"
             }
         ],
         "closedCode": false,

@@ -21,28 +21,25 @@ So this shares the idea and nothing else. Both projects are Apache-2.0; see NOTI
 
 ## How it draws
 
-FPP exposes each Pixel Overlay Model's frame buffer as POSIX shared memory specifically so
-external programs can draw into it. The layout is `PixelOverlayModel::OverlayBufferData` in
-FPP's `src/overlays/PixelOverlayModel.h`:
+Each frame is one request to FPP's overlay API, which has taken whole frames since 10.0:
 
 ```
-offset 0   uint32  width
-offset 4   uint32  height
-offset 8   uint32  flags   bit 0 = dirty, bits 8-15 = bytes per pixel (0 means 3)
-offset 12  uint8[] data    width * height * bpp, row-major RGB(W)
+PUT /api/overlays/model/<name>/data?target=overlay     body: width * height * 3 bytes of RGB
 ```
 
-The write path is: `PUT /api/overlays/model/<name>/mmap` to make fppd create the object,
-mmap `/dev/shm/FPP-Model-Overlay-Buffer-<name>`, write pixels, set the dirty bit last. fppd
-flushes it on the next output pass. The per-pixel REST endpoint would be 2048 HTTP calls a
-frame; this is one memcpy.
+fppd does the drawing. The daemon sends frames straight to fppd's own port (32322) over one open
+connection rather than through Apache, which is where `/api/overlays` ends up anyway. Measured on a
+PocketBeagle with a 192x96 wall: about 7 ms a frame direct, against 37 ms through Apache with
+`requests`, which cannot keep up with 30 frames a second. A frame that has not changed is only sent
+once a second.
 
 Nothing here restarts `fppd` or touches channel data directly. Set the model state back to
 Disabled and sequences take the panel straight back.
 
-> The daemon runs as **root**. fppd creates the shared-memory buffer as root, so an external writer
-> has to be root too or `os.open()` gets EACCES. The Setup page starts it through the plugin's FPP
-> commands, which fppd runs as root.
+> The daemon runs as the **fpp** user. fppd runs the plugin's commands as root, so
+> `scripts/flightmatrixctl.sh` drops to `fpp` before starting anything, with `no_new_privs` set so
+> it cannot use sudo to get back. Up to 1.4.0 the daemon was root, because it wrote to fppd's
+> shared memory directly.
 
 ## Layout at 64x32
 
@@ -196,7 +193,7 @@ you leave them, except the API keys: each of those has its own **Save** button.
 ## Verify
 
 ```bash
-# geometry, with labelled corner markers and fake flight data (stops flights; run as root)
+# geometry, with labelled corner markers and fake flight data (stops flights)
 scripts/flightmatrixctl.sh test
 
 # OpenSky credentials and a live bounding-box query
@@ -328,9 +325,9 @@ flightmatrix/legs.py        which leg of a flight number is the one overhead
 flightmatrix/airports.csv   airport positions, from OurAirports (public domain)
 flightmatrix/font.py        the bitmap fonts and bearing arrows
 flightmatrix/render.py      frame composition, stdlib only
-flightmatrix/output.py      the shared-memory writer
+flightmatrix/output.py      sends frames to fppd
 flightmatrix/daemon.py      the loop
-tests/                    offline tests (161)
+tests/                    offline tests (173)
 ```
 
 ## FPP compatibility notes
@@ -338,10 +335,12 @@ tests/                    offline tests (161)
 Learned on 9.5.3 and 10.x. The plugin now supports FPP 10.0 and later:
 
 - **Saving the LED Panels page restarts fppd by exec-ing itself.** The pid does not change and
-  `preStop.sh` / `postStart.sh` do not run, but the overlay comes back disabled and an existing
-  mapping no longer reaches the panel. `OverlayOutput.stale()` watches fppd's uptime for this.
+  `preStop.sh` / `postStart.sh` do not run, but the overlay comes back disabled and frames
+  sent to it go nowhere. `OverlayOutput.stale()` watches fppd's uptime for this.
 - **`clear` is a GET, not a PUT**, on 9.5.x (`PUT .../clear` 404s). `output.py` tries GET
   first and falls back to PUT.
+- **A raw frame starting with `{` (0x7B) is taken for JSON** and refused with a 400, even sent as
+  `application/octet-stream`. `output.py` changes that byte by one.
 - **The model endpoint can briefly return JSON `null`** right after startup. `model_info()`
   retries rather than crashing on `None`.
 - **fppd waits for a plugin's commands and hooks to finish.** So the control script only hands work
