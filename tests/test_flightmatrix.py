@@ -1469,6 +1469,19 @@ class TestFppdRestart(unittest.TestCase):
         self.assertTrue(fm.attached)
         self.assertEqual(fm.last_error, "")
 
+    def test_a_status_file_deleted_by_a_logout_comes_back(self):
+        fm = daemon()
+        del fm.write_state  # use the real one
+        fm.output, fm.renderer, fm.attached = FakeOutput(), Renderer(64, 32), True
+        fm.next_settings = fm.next_purge = fm.next_poll = time.time() + 50
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "fpp-FlightMatrix" / "state.json"
+            with mock.patch("flightmatrix.daemon.state_file", lambda: path), \
+                    mock.patch("flightmatrix.daemon.Settings.load", lambda: fm.cfg):
+                fm.next_check = 0.0
+                fm.tick(time.time())
+                self.assertEqual(json.loads(path.read_text())["overlay_model"], "LED Panels")
+
 
 class TestSinglePanelUnchanged(unittest.TestCase):
     """Hashes of 64x32 frames from the renderer as it was before walls could

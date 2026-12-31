@@ -473,6 +473,10 @@ class FlightMatrix:
             live = Settings.load()
             self.santa_enabled = live.bool("SantaTracker")
             self.demo_enabled = live.bool("SantaDemo")
+            # Linux deletes a user's files in /dev/shm when their last login ends, so
+            # someone leaving SSH as fpp takes the Status page's file with them.
+            if not state_file().exists():
+                self.write_state(self.selector.current)
             self.next_check = time.time() + FPPD_CHECK_SEC
 
         self.track_santa(now)
