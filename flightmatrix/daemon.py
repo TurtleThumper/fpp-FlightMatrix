@@ -1,9 +1,9 @@
 """The FlightMatrix loop.
 
-Two clocks, deliberately decoupled. Data polling runs on the OpenSky interval
-(15s or so, rate limits are real), while rendering runs at the configured frame
-rate so scrolling text stays smooth between polls. Everything the render tick
-needs is local state, so a slow or failed poll never stutters the display.
+Two clocks, deliberately decoupled. Data polling runs on the OpenSky interval,
+while rendering runs at the configured frame rate so scrolling text stays smooth.
+Web requests run on a background thread (worker.py) and everything the render tick
+needs is local state, so a slow or failed request never stutters the display.
 """
 
 from __future__ import annotations
@@ -23,21 +23,26 @@ from .auth import OpenSkyAuth
 from .logos import Logo, Logos
 from .opensky import Aircraft, OpenSky, OpenSkyRateLimited, describe_error, network_down
 from .output import OverlayError, OverlayOutput
+from .problems import Problems
 from .render import Renderer, Theme, airline_code
-from .santa import Santa, SantaDemo, SantaTracker
-from .selector import Selector, SelectorConfig
-from .settings import KM_PER_MILE, Settings, cache_dir, log_dir, pid_file, state_file
+from .santa import BAD_ROUTE, Santa, SantaDemo, SantaTracker, in_season
+from .selector import HOLD_POLLS, Selector, SelectorConfig
+from .settings import (KM_PER_MILE, FppSettings, Settings, cache_dir, forget_pid, log_dir, pid_file,
+                       read_fpp, state_file)
 from .turn import take
+from .worker import Worker
 
 log = logging.getLogger("flightmatrix")
 
 # How often to check that fppd has not restarted underneath us.
 FPPD_CHECK_SEC = 10
+# How often to reread the location and time format from FPP.
+FPP_SETTINGS_SEC = 60
 # How often Santa's numbers move. The gift count changes every frame otherwise,
 # and each change is a full redraw.
 SANTA_UPDATE_SEC = 0.25
 # Gap between lookups for listed flights, and how slow one can be before the rest
-# wait for the next poll. Each lookup holds up drawing, so they are spread out.
+# wait for the next poll, so a struggling FlightAware does not hold up positions.
 LIST_LOOKUP_SEC = 1.0
 SLOW_LOOKUP_SEC = 5.0
 
@@ -45,8 +50,11 @@ SLOW_LOOKUP_SEC = 5.0
 # re-check this often in case the budget frees up sooner.
 RATE_LIMIT_RECHECK_CAP = 1800  # 30 minutes
 
+# Longest wait between polls while OpenSky cannot be reached.
+BACKOFF_CAP = 300
+
 PURGE_SEC = 86400
-NO_LOCATION = "No location set. Set one on the Setup page, then press Restart."
+NO_LOCATION = "not a valid position. Set the latitude and longitude in FPP's settings."
 
 
 def setup_logging() -> None:
@@ -60,60 +68,63 @@ def setup_logging() -> None:
 
 
 class FlightMatrix:
-    def __init__(self, cfg: Settings):
+    def __init__(self, cfg: Settings, worker: Worker | None = None):
         self.cfg = cfg
         self.running = True
-        # Nothing can be looked up, or measured from, without knowing where we are.
-        self.located = cfg.has_location()
-        self.session = requests.Session()
+        self.worker = worker or Worker()
+        self.problems = Problems()
+        # FPP's own location and time format. None until it has answered.
+        self.fpp: FppSettings | None = None
+        # For the worker. Drawing has its own.
+        self.web = requests.Session()
 
         self.auth = OpenSkyAuth(cfg.str("OpenSkyClientId"), cfg.str("OpenSkyClientSecret"),
-                                session=self.session)
+                                session=self.web)
         # One canonical radius in km, whatever unit the user typed it in.
         self.radius_km = cfg.radius_km()
-        self.sky = OpenSky(self.auth, cfg.float("Latitude"), cfg.float("Longitude"),
-                           self.radius_km, session=self.session)
+        self.poll_interval = cfg.limited("PollIntervalSec")
+        self.sky = OpenSky(self.auth, 0.0, 0.0, self.radius_km, session=self.web)
         self.selector = Selector(SelectorConfig(
-            latitude=cfg.float("Latitude"),
-            longitude=cfg.float("Longitude"),
+            latitude=0.0,
+            longitude=0.0,
             radius_km=self.radius_km,
             alt_floor_ft=cfg.float("AltFloorFt"),
             alt_ceiling_ft=cfg.float("AltCeilingFt"),
-            prefer_airlines=cfg.bool("PreferAirlines")))
+            prefer_airlines=cfg.bool("PreferAirlines"),
+            hold_sec=self.poll_interval * HOLD_POLLS))
         self.aero = AeroAPI(
             api_key=cfg.str("AeroApiKey"),
             cache_dir=cache_dir(),
             cache_days=cfg.int("AeroApiCacheDays", 30),
             daily_cap=cfg.int("AeroApiDailyCap", 100),
             max_entries=cfg.int("AeroApiMaxEntries", 10000),
-            enabled=cfg.bool("AeroApiEnabled"))
+            enabled=cfg.bool("AeroApiEnabled"),
+            session=self.web)
 
-        self.output = OverlayOutput(cfg.overlay_model(), session=self.session,
-                                    brightness=cfg.int("Brightness", 100))
+        self.output = OverlayOutput(cfg.overlay_model(), brightness=cfg.int("Brightness", 100))
         self.renderer: Renderer | None = None
 
-        # OpenSky's authenticated budget is ~4000 credits/day, so anything under
-        # ~22s cannot sustain 24/7 operation. Default to 30s and floor it there.
-        self.poll_interval = max(30, cfg.int("PollIntervalSec", 30))
-        self.frame_interval = 1.0 / max(1, cfg.int("Fps", 20))
-        self.idle_mode = cfg.str("IdleMode", "blank").lower()
+        self.frame_interval = 1.0 / cfg.limited("Fps")
+        self.idle_mode = cfg.str("IdleMode").lower()
 
         self.info = FlightInfo(callsign="")
         # Runners-up for walls with room to list them.
         self.others: list[tuple[Aircraft, FlightInfo]] = []
+        self.pending_main: Aircraft | None = None  # main flight still to look up
         self.pending_lookups: list[Aircraft] = []
         self.logos = Logos(cache_dir(), enabled=cfg.bool("ShowLogos", True))
         self.logo: Logo | None = None
         self.pending_logo = ""  # airline code still to prepare
-        self.santa_tracker = SantaTracker(cfg.float("Latitude"), cfg.float("Longitude"),
-                                          session=self.session)
+        self.santa_tracker = SantaTracker(0.0, 0.0, session=self.web)
         self.santa_enabled = cfg.bool("SantaTracker")
-        self.santa_demo = SantaDemo(cfg.float("Latitude"), cfg.float("Longitude"))
+        self.santa_demo = SantaDemo(0.0, 0.0)
         self.demo_enabled = cfg.bool("SantaDemo")
         self.santa: Santa | None = None
         self._santa_at = 0.0
         self.last_poll: float = 0.0
-        self.last_error: str = "" if self.located else NO_LOCATION
+        self.failed_polls = 0
+        self.next_poll = self.next_purge = self.next_check = self.next_settings = 0.0
+        self.last_lookup = 0.0  # monotonic
         self.overlay_enabled = False
         self.attached = False
         # When rate-limited, back off until this monotonic time before polling
@@ -124,6 +135,15 @@ class FlightMatrix:
         self.clock_wrong = False
         # Set when this FPP cannot reach the internet at all.
         self.offline = False
+
+    @property
+    def last_error(self) -> str:
+        return self.problems.text()
+
+    @property
+    def located(self) -> bool:
+        # Nothing can be looked up, or measured from, without knowing where we are.
+        return self.fpp is not None and self.fpp.located
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -168,6 +188,7 @@ class FlightMatrix:
 
         try:
             path = state_file()
+            path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_suffix(".json.tmp")
             tmp.write_text(json.dumps(state), encoding="utf-8")
             # Rename so the status page never reads a half-written file.
@@ -177,52 +198,106 @@ class FlightMatrix:
 
     # -- work --------------------------------------------------------------
 
+    def read_fpp_settings(self) -> None:
+        def ask():
+            try:
+                return read_fpp(self.web)
+            except (requests.RequestException, ValueError):
+                return None
+        self.worker.start(ask, self.use_fpp_settings)
+
+    def use_fpp_settings(self, fpp: FppSettings | None) -> None:
+        if fpp is None:
+            # Carry on with what we have. Before the first answer there is nothing.
+            if self.fpp is None:
+                self.next_settings = time.time() + FPPD_CHECK_SEC
+                self.problems.set("Location", "waiting for FPP to say where it is")
+                self.write_state()
+            return
+        was, self.fpp = self.fpp, fpp
+        if self.renderer:
+            self.renderer.clock_24 = fpp.clock_24
+        if fpp.located:
+            self.problems.clear("Location")
+        else:
+            self.problems.set("Location", NO_LOCATION)
+        if was is None or (was.latitude, was.longitude) != (fpp.latitude, fpp.longitude):
+            log.info("Using FPP's location%s", ", which is still FPP's default (Falcon, Colorado)"
+                     if fpp.default_location else "")
+            for user in (self.sky, self.santa_tracker, self.santa_demo, self.selector.config):
+                user.latitude, user.longitude = fpp.latitude, fpp.longitude
+            self.selector.forget()
+            self.next_poll = 0.0
+            self._selection_changed()
+
     def poll(self) -> None:
         self.last_poll = time.time()
-        self.clock_wrong = False
-        self.offline = False
-        try:
-            aircraft = self.sky.fetch()
-            self.last_error = ""
-            self.rate_limited_until = 0.0
-        except OpenSkyRateLimited as exc:
+        # Set again once the answer is in.
+        self.next_poll = self.last_poll + self.poll_interval
+
+        def fetch():
+            try:
+                return self.sky.fetch()
+            except (OpenSkyRateLimited, requests.RequestException) as exc:
+                return exc
+        self.worker.start(fetch, self._polled)
+
+    def _polled(self, result) -> None:
+        self.clock_wrong = self.offline = False
+        self.rate_limited_until = 0.0
+        # Nothing is fed to the selector after a failure, which holds what it has
+        # for a while and then lets it go.
+        aircraft: list[Aircraft] = []
+        if isinstance(result, OpenSkyRateLimited):
             # Back off for the window OpenSky asked for (capped so we still
             # re-check periodically), and say so plainly instead of showing
             # "no traffic" as if the sky were empty.
-            self.rate_limited_until = time.time() + min(exc.retry_after, RATE_LIMIT_RECHECK_CAP)
-            mins = max(1, exc.retry_after // 60)
-            self.last_error = f"OpenSky rate limit hit; backing off ~{mins} min (raise poll interval)"
-            log.warning("OpenSky rate limited, retry after %ss", exc.retry_after)
-            aircraft = []
-        except requests.RequestException as exc:
-            if "certificate is not yet valid" in str(exc):
+            self.rate_limited_until = time.time() + min(result.retry_after, RATE_LIMIT_RECHECK_CAP)
+            self.next_poll = max(self.next_poll, self.rate_limited_until)
+            mins = max(1, result.retry_after // 60)
+            self.problems.set("OpenSky", f"rate limit hit; backing off ~{mins} min "
+                              "(raise the poll interval)", kind="limited")
+        elif isinstance(result, Exception):
+            self.failed_polls += 1
+            self.next_poll = self.last_poll + max(self.poll_interval, min(
+                BACKOFF_CAP, self.poll_interval * 2 ** min(self.failed_polls - 1, 10)))
+            if "certificate is not yet valid" in str(result):
                 # Boards without a battery-backed clock boot with an old date and
                 # rely on NTP. The raw SSL text hides that, so name the cause.
                 self.clock_wrong = True
-                self.last_error = (
+                self.problems.set("OpenSky", (
                     f"FPP clock is wrong (it says {time.strftime('%Y-%m-%d %H:%M')}). "
                     "Check the NTP server in FPP Settings > Time: use a plain hostname "
-                    "such as pool.ntp.org, without https://")
+                    "such as pool.ntp.org, without https://"), kind="clock")
             else:
-                self.offline = network_down(exc)
-                self.last_error = f"OpenSky: {describe_error(exc)}"
-            log.warning("OpenSky poll failed: %s", self.last_error)
-            # Feed the selector nothing rather than returning early, so the grace
-            # timer still runs and a stale aircraft eventually clears.
-            aircraft = []
+                self.offline = network_down(result)
+                self.problems.set("OpenSky", describe_error(result))
+        else:
+            aircraft = result
+            self.failed_polls = 0
+            self.problems.clear("OpenSky")
 
-        current = self.selector.update(aircraft)
+        self.selector.update(aircraft)
+        self._selection_changed()
+
+    def _selection_changed(self) -> None:
+        """Catch up with the selector: route, list and logo."""
+        current = self.selector.current
+        if current is None or (self.pending_main is not None
+                               and self.pending_main.callsign != current.callsign):
+            self.pending_main = None
         if current is None:
             self.info = FlightInfo(callsign="")
-        elif current.callsign and current.callsign != self.info.callsign:
-            self.info = self.aero.lookup(current)
         else:
-            # Same flight. Its climb or descent may since have settled which leg
-            # this is, and looking again at what is saved is free.
             info = self.aero.cached(current)
-            if info.found:
+            if info.callsign != self.info.callsign:
                 self.info = info
-
+                if self.aero.needs_lookup(current):
+                    self.pending_main = current
+            elif info.found:
+                # Same flight. Its climb or descent may since have settled which leg
+                # this is, and looking again at what is saved is free.
+                self.info = info
         self._list_others()
         self._pick_logo()
         self.write_state(current)
@@ -240,22 +315,42 @@ class FlightMatrix:
 
     def load_logo(self) -> None:
         code, self.pending_logo = self.pending_logo, ""
-        self.logo = self.logos.load(code, self.renderer.layout.logo_space)
+        space = self.renderer.layout.logo_space
+        # The current flight may be another by the time it is ready.
+        self.worker.start(lambda: self.logos.load(code, space), lambda _: self._pick_logo())
 
     def _list_others(self) -> None:
-        # Show what is cached now and queue the rest. The main flight has already
-        # been looked up by this point, so it gets first call on the daily cap.
+        # Show what is cached now and queue the rest. They wait for the main flight,
+        # so it gets first call on the daily cap.
         rows = self.renderer.layout.rows if self.renderer else 0
         self.others = [(ac, self.aero.cached(ac)) for ac in self.selector.others[:rows]]
         self.pending_lookups = [ac for ac, _ in self.others if self.aero.needs_lookup(ac)]
 
     def look_up_next(self) -> None:
-        """Look up one listed flight and fill in its row."""
+        """Look up the main flight if that is still to do, else one listed flight."""
+        if self.pending_main is not None:
+            ac, self.pending_main = self.pending_main, None
+        else:
+            ac = self.pending_lookups.pop(0)
         started = time.monotonic()
-        self.aero.lookup(self.pending_lookups.pop(0))
-        self.others = [(ac, self.aero.cached(ac)) for ac, _ in self.others]
-        if time.monotonic() - started > SLOW_LOOKUP_SEC:
-            self.pending_lookups = []
+
+        def done(_info) -> None:
+            self.last_lookup = time.monotonic()
+            if self.aero.last_error:
+                self.problems.set("FlightAware", self.aero.last_error)
+            else:
+                self.problems.clear("FlightAware")
+            current = self.selector.current
+            if current is not None:
+                info = self.aero.cached(current)
+                if info.found:
+                    self.info = info
+            self.others = [(other, self.aero.cached(other)) for other, _ in self.others]
+            slow = self.last_lookup - started > SLOW_LOOKUP_SEC
+            self.pending_lookups = [] if slow else [
+                other for other in self.pending_lookups if self.aero.needs_lookup(other)]
+            self.write_state(current)
+        self.worker.start(lambda: self.aero.lookup(ac), done)
 
     # -- panel -------------------------------------------------------------
 
@@ -269,13 +364,14 @@ class FlightMatrix:
                   accent=self.cfg.rgb("AccentColor", (255, 170, 0))),
             units=self.cfg.units(),
             radius_km=self.radius_km,
-            clock_24=self.cfg.str("ClockFormat", "12").strip() != "12")
+            clock_24=self.fpp is not None and self.fpp.clock_24)
         layout = self.renderer.layout
         log.info("Wall is %dx%d: main flight at %dx, room to list %d more",
                  self.output.width, self.output.height, layout.main.scale, layout.rows)
         self._list_others()
         self._pick_logo()
-        self.overlay_enabled = False
+        if self.overlay_enabled:
+            self.output.enable()  # fppd comes back from a restart with it off
         self.attached = True
 
     def reattach_if_stale(self) -> None:
@@ -286,11 +382,11 @@ class FlightMatrix:
         self.attached = False
         try:
             self.attach()
-            self.last_error = "" if self.located else NO_LOCATION
+            self.problems.clear("FPP")
         except (OverlayError, OSError) as exc:
             # RequestException is an OSError. fppd is probably still coming up.
-            log.warning("Could not reattach to the overlay model, will retry: %s", exc)
-            self.last_error = f"Waiting for FPP: {exc}"
+            self.problems.set("FPP", f"waiting for it: {exc}", kind="waiting")
+        self.write_state(self.selector.current)
 
     def track_santa(self, now: float) -> None:
         if not self.located:
@@ -301,6 +397,7 @@ class FlightMatrix:
         if (self.santa_enabled or self.demo_enabled) and 0 <= now - self._santa_at < SANTA_UPDATE_SEC:
             return
         self._santa_at = now
+        self._update_santa_route(now)
         was = self.santa is not None
         self.santa = self.santa_tracker.locate(now) if self.santa_enabled else None
         if self.santa is None and self.demo_enabled:
@@ -314,74 +411,96 @@ class FlightMatrix:
                      if self.santa else "not being shown, back to flights")
             self.write_state(self.selector.current)
 
+    def _update_santa_route(self, now: float) -> None:
+        name = self.santa_tracker.needed(now) if self.santa_enabled and not self.worker.busy else ""
+        if not name:
+            if not self.santa_enabled or not in_season(now):
+                self.problems.clear("Santa")
+            return
+
+        def download():
+            try:
+                return self.santa_tracker.download(name)
+            except (requests.RequestException, *BAD_ROUTE) as exc:
+                return exc
+
+        def done(result) -> None:
+            try:
+                if isinstance(result, Exception):
+                    raise result
+                self.santa_tracker.accept(name, result, now)
+                self.problems.clear("Santa")
+            except (requests.RequestException, *BAD_ROUTE) as exc:
+                self.santa_tracker.failed(now)
+                self.problems.set("Santa", "could not update his route, " + (
+                    describe_error(exc) if isinstance(exc, requests.RequestException)
+                    else "NORAD may have changed it"))
+        self.worker.start(download, done)
+
+    def start_next_job(self, now: float) -> None:
+        """Give the worker whatever is most due, if it is free."""
+        if self.worker.busy:
+            return
+        if now >= self.next_settings or self.next_settings - now > FPP_SETTINGS_SEC:
+            self.next_settings = now + FPP_SETTINGS_SEC
+            self.read_fpp_settings()
+        elif now >= self.next_purge:
+            self.next_purge = now + PURGE_SEC
+            self.worker.start(self.aero.purge_expired, lambda _: None)
+        elif not self.attached:
+            pass  # no panel, so do not spend OpenSky or AeroAPI
+        elif self.santa is not None or not self.located:
+            # Flights are hidden, so do not spend anything on them either.
+            if now >= self.next_poll:
+                self.write_state()
+                self.next_poll = now + self.poll_interval
+        elif now >= self.next_poll and self._within_active_hours(now):
+            self.poll()
+        elif self.pending_main or (self.pending_lookups and time.monotonic()
+                                   - self.last_lookup >= LIST_LOOKUP_SEC):
+            self.look_up_next()
+        elif self.pending_logo:
+            self.load_logo()
+
+    def tick(self, now: float) -> None:
+        """One turn of the loop. Nothing in here waits for a website."""
+        self.worker.finish()
+
+        if now >= self.next_check or self.next_check - now > FPPD_CHECK_SEC:
+            # The second test covers the clock being set back.
+            self.reattach_if_stale()
+            # Read live, so the Santa checkboxes work without a Restart.
+            live = Settings.load()
+            self.santa_enabled = live.bool("SantaTracker")
+            self.demo_enabled = live.bool("SantaDemo")
+            self.next_check = time.time() + FPPD_CHECK_SEC
+
+        self.track_santa(now)
+        if self.selector.expire(now):
+            self._selection_changed()
+        self.start_next_job(now)
+
+        if self.attached:
+            try:
+                self.draw(now, off_hours=not self._within_active_hours(now))
+            except requests.RequestException as exc:
+                self.problems.set("FPP", f"stopped answering, will reattach: {exc}", kind="lost")
+                self.attached = False
+
     def run(self) -> int:
         signal.signal(signal.SIGTERM, self.stop)
         signal.signal(signal.SIGINT, self.stop)
 
-        log.info("FlightMatrix starting, model=%s poll=%ss fps=%s",
-                 self.cfg.overlay_model(), self.poll_interval, self.cfg.int("Fps", 20))
-
-        try:
-            self.attach()
-        except (OverlayError, requests.RequestException) as exc:
-            log.error("Cannot attach to the overlay model: %s", exc)
-            self.last_error = str(exc)
-            self.write_state()
-            self.forget_pid()
-            return 1
-
+        log.info("FlightMatrix starting, model=%s poll=%ss fps=%.0f",
+                 self.cfg.overlay_model(), self.poll_interval, 1 / self.frame_interval)
         self.write_state()  # so the Setup page can tell it is up
-        next_poll = 0.0
-        next_purge = 0.0
-        next_check = time.time() + FPPD_CHECK_SEC
-        last_lookup = 0.0  # monotonic
         try:
             while self.running:
                 now = time.time()
-                active = self._within_active_hours(now)
-                self.track_santa(now)
-                if now >= next_purge:
-                    self.aero.purge_expired()
-                    next_purge = now + PURGE_SEC
-                if self.santa is not None or not self.located:
-                    # Flights are hidden, so do not spend OpenSky or AeroAPI on them.
-                    if now >= next_poll:
-                        self.write_state()
-                        next_poll = now + self.poll_interval
-                elif active and now >= next_poll:
-                    self.poll()
-                    # After a 429, wait out the backoff window before polling
-                    # again; otherwise the normal interval.
-                    if self.rate_limited_until > now:
-                        next_poll = self.rate_limited_until
-                    else:
-                        next_poll = now + self.poll_interval
-
-                if self.santa is None and self.pending_lookups and time.monotonic() - last_lookup >= LIST_LOOKUP_SEC:
-                    self.look_up_next()
-                    last_lookup = time.monotonic()
-                elif self.pending_logo:
-                    self.load_logo()
-
-                if now >= next_check or next_check - now > FPPD_CHECK_SEC:
-                    # The second test covers the clock being set back.
-                    self.reattach_if_stale()
-                    # Read live, so the Santa checkboxes work without a Restart.
-                    live = Settings.load()
-                    self.santa_enabled = live.bool("SantaTracker")
-                    self.demo_enabled = live.bool("SantaDemo")
-                    next_check = time.time() + FPPD_CHECK_SEC
-
-                if self.attached:
-                    try:
-                        self.draw(now, off_hours=not active)
-                    except requests.RequestException as exc:
-                        # Only enabling or releasing the overlay talks to fppd.
-                        log.warning("FPP stopped answering, will reattach: %s", exc)
-                        self.attached = False
-
+                self.tick(now)
                 # Sleep the remainder of the frame, never a negative amount.
-                time.sleep(max(0.0, self.frame_interval - (time.time() - now)))
+                time.sleep(max(0.0, min(self.frame_interval,
+                                        self.frame_interval - (time.time() - now))))
         finally:
             self.shutdown()
         return 0
@@ -397,7 +516,8 @@ class FlightMatrix:
         current = None if off_hours or self.santa else self.selector.current
 
         idle_mode = self.idle_mode
-        if not self.located and idle_mode == "blank":
+        misplaced = self.fpp is not None and not self.fpp.located
+        if misplaced and idle_mode == "blank":
             idle_mode = "clock"  # a blank panel would not say what is missing
 
         if current is None and self.santa is None and idle_mode == "release":
@@ -409,15 +529,16 @@ class FlightMatrix:
             return
 
         if not self.overlay_enabled:
-            self.output.enable()
+            # Noted first: Stop can arrive in between, and has to know to release it.
             self.overlay_enabled = True
+            self.output.enable()
 
         if self.santa is not None:
             frame = self.renderer.render_santa(self.santa, now)
         elif current is None:
             # Distinguish "genuinely nothing overhead" from off-hours, a wrong
             # clock, no network or OpenSky rate-limiting us - all would look like empty sky.
-            if not self.located:
+            if misplaced or (self.fpp is not None and self.fpp.default_location):
                 label = "SET LOCATION"
             elif off_hours:
                 label = "OFF HOURS"
@@ -437,29 +558,21 @@ class FlightMatrix:
         try:
             self.output.push(frame)
         except OverlayError as exc:
-            log.error("Frame push failed: %s", exc)
-            self.last_error = str(exc)
+            self.problems.set("FPP", str(exc))
             self.running = False
 
     def shutdown(self) -> None:
         log.info("FlightMatrix stopping")
         try:
-            self.output.clear()
-            self.output.disable()
+            # In release mode something else may have the panel by now.
+            if self.overlay_enabled:
+                self.output.clear()
+                self.output.disable()
         except requests.RequestException as exc:
             log.warning("Could not release the overlay model: %s", exc)
         self.output.close()
         self.write_state()
-        self.forget_pid()
-
-    @staticmethod
-    def forget_pid() -> None:
-        # After a restart the file already belongs to the next daemon.
-        try:
-            if pid_file().read_text(encoding="utf-8").strip() == str(os.getpid()):
-                pid_file().unlink()
-        except OSError:
-            pass
+        forget_pid(pid_file())
 
 
 def main() -> int:

@@ -4,6 +4,8 @@ Before 1.4.0 the API keys sat in FPP's plugin settings file, which anyone on the
 network can read through FPP's API, and the other files were loose in plugindata.
 Runs on install and update, and whenever the daemon starts, because restoring an
 FPP backup can put old keys back.
+
+Before 1.6.0 the plugin had its own location and clock format. FPP's are used now.
 """
 
 from __future__ import annotations
@@ -15,12 +17,15 @@ from .settings import (CREDENTIALS, cache_dir, data_dir, give_to_fpp, load_crede
                        save_credentials, settings_file)
 
 
-def _take_credentials(path: Path) -> dict[str, str]:
-    """Remove the credentials from FPP's settings file and return them."""
+RETIRED = ("Latitude", "Longitude", "ZipCode", "Country", "PlaceLabel", "ClockFormat")
+
+
+def _clean_settings(path: Path) -> None:
+    """Move the credentials out of FPP's settings file and drop retired settings."""
     try:
         handle = open(path, "r+", encoding="utf-8", errors="surrogateescape", newline="")
     except OSError:
-        return {}
+        return
     with handle:
         try:
             import fcntl
@@ -29,24 +34,26 @@ def _take_credentials(path: Path) -> dict[str, str]:
             pass
         found: dict[str, str] = {}
         keep = []
-        for line in handle.read().splitlines(keepends=True):
+        lines = handle.read().splitlines(keepends=True)
+        for line in lines:
             key, _, value = line.partition("=")
             if key.strip() in CREDENTIALS:
                 found[key.strip()] = value.strip().strip('"')
-            else:
+            elif key.strip() not in RETIRED:
                 keep.append(line)
         if found:
             # Safely stored first, so a crash here cannot lose them.
             save_credentials({**{k: v for k, v in found.items() if v}, **load_credentials()})
+        if len(keep) != len(lines):
             handle.seek(0)
             handle.write("".join(keep))
             handle.truncate()
-    return found
 
 
 def run() -> None:
     data_dir()
-    _take_credentials(settings_file())
+    _clean_settings(settings_file())
+    (data_dir() / "state.json").unlink(missing_ok=True)  # in RAM since 1.6.0
 
     old = media_dir() / "plugindata"
     old_cache, cache = old / "fpp-FlightMatrix-cache", cache_dir()

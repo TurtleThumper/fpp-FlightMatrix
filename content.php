@@ -5,8 +5,12 @@
 // are read back by the Python daemon through settings.py.  Nothing here restarts
 // fppd - the daemon rereads its settings on the Restart button below.
 
+require_once __DIR__ . '/location.php';
+
 $overlayModels = Array();
-$modelJson = @file_get_contents('http://127.0.0.1/api/overlays/models');
+// A few seconds at most. PHP would wait 15 minutes for an fppd that is stuck.
+$modelJson = @file_get_contents('http://127.0.0.1/api/overlays/models', false,
+    stream_context_create(Array('http' => Array('timeout' => 3))));
 if ($modelJson !== false) {
     $models = json_decode($modelJson, true);
     foreach (is_array($models) ? $models : Array() as $m) {
@@ -22,17 +26,20 @@ if ($modelJson !== false) {
         $overlayModels[$label] = $m['Name'];
     }
 }
-// fppd may be restarting. Offer the usual model rather than an empty list.
-if (empty($overlayModels))
+// fppd may be stuck or restarting. Offer the saved model and the usual one rather
+// than an empty list.
+if (empty($overlayModels)) {
+    $savedModel = ReadSettingFromFile("OverlayModel", "fpp-FlightMatrix");
+    if (!in_array($savedModel, Array(false, "", "-- none --"), true))
+        $overlayModels[$savedModel] = $savedModel;
     $overlayModels["LED Panels"] = "LED Panels";
+}
 
 $idleModes = Array(
-    "Blank the panel"          => "blank",
-    "Show a clock"             => "clock",
-    "Release back to sequences" => "release"
+    "Release back to sequences" => "release",
+    "Blank the panel"           => "blank",
+    "Show a clock"              => "clock"
 );
-
-$clockFormats = Array("12-hour (7:40 PM)" => "12", "24-hour (19:40)" => "24");
 
 $unitOptions = Array("Miles" => "mi", "Kilometers" => "km");
 
@@ -57,14 +64,6 @@ for ($h = 0; $h < 24; $h++) {
 // The "until" list is the same but does not need the "Always on" entry.
 $endTimeOptions = $timeOptions;
 
-// A handful of the countries zippopotam.us covers, US first since that is the
-// common case. Full list: https://api.zippopotam.us
-$countryOptions = Array(
-    "United States" => "us", "Canada" => "ca", "United Kingdom" => "gb",
-    "Australia" => "au", "Germany" => "de", "France" => "fr",
-    "Netherlands" => "nl", "Spain" => "es", "Italy" => "it", "Mexico" => "mx",
-);
-
 $currentUnits = ReadSettingFromFile("Units", "fpp-FlightMatrix");
 if ($currentUnits === false || $currentUnits === "")
     $currentUnits = "mi";
@@ -85,26 +84,16 @@ function flightmatrixCredentialField($name, $label) {
 <fieldset>
 <legend>Location</legend>
 
-<p>Set your location from a postal code, or enter the coordinates directly if you prefer.
-   Nothing is shown until this is set. The postal code goes to zippopotam.us to be looked up.
-   The lookup runs once, here; the display never geocodes anything while it is running.</p>
-
-<p>Country: <?php PrintSettingSelect("Country", "Country", 0, 0, "us", $countryOptions, "fpp-FlightMatrix"); ?>
-   Postal code: <input type="text" id="fwZip" size="10" maxlength="12"
-       value="<?php $z = ReadSettingFromFile('ZipCode', 'fpp-FlightMatrix'); echo htmlspecialchars($z === false ? '' : $z); ?>">
-   <input type="button" class="buttons" value="Look Up" onclick="flightmatrixGeocode();">
-   <span id="fwGeoResult"></span></p>
-
-<p>Latitude: <?php PrintSettingTextSaved("Latitude", 0, 0, 12, 12, "fpp-FlightMatrix", ""); ?>
-   Longitude: <?php PrintSettingTextSaved("Longitude", 0, 0, 12, 12, "fpp-FlightMatrix", ""); ?><br />
-   Decimal degrees. Negative longitude for the western hemisphere. Look Up overwrites both.</p>
+<p>Aircraft are looked up around this FPP's own location: <?php flightmatrixLocation(); ?></p>
+<p>A new location is used within about a minute, no Restart needed.</p>
 
 <p>Units: <?php PrintSettingSelect("Units", "Units", 0, 0, "mi", $unitOptions, "fpp-FlightMatrix", "", "flightmatrixUnitsChanged"); ?>
    Search radius: <?php PrintSettingTextSaved("Radius", 0, 0, 6, 6, "fpp-FlightMatrix", "25"); ?>
    <span id="fwUnitLabel"><?php echo $unitLabel; ?></span><br />
    Aircraft further out than this are ignored. 25 miles is a good starting point; go wider
    and you will mostly track high-altitude traffic passing over rather than anything you can
-   see out the window. Changing the units does not convert the number, so re-enter it.</p>
+   see out the window. Changing the units does not convert the number, so re-enter it.
+   The most is 150 miles (241 km).</p>
 
 <p>Altitude floor (ft): <?php PrintSettingTextSaved("AltFloorFt", 0, 0, 8, 8, "fpp-FlightMatrix", "500"); ?>
    Altitude ceiling (ft): <?php PrintSettingTextSaved("AltCeilingFt", 0, 0, 8, 8, "fpp-FlightMatrix", "45000"); ?><br />
@@ -132,15 +121,15 @@ function flightmatrixCredentialField($name, $label) {
    Dims everything FlightMatrix draws, independent of FPP's global brightness. Takes effect on
    Restart. Handy paired with active hours - run a dim clock late, full brightness by day.</p>
 <p>Render frame rate (fps): <?php PrintSettingTextSaved("Fps", 0, 0, 4, 4, "fpp-FlightMatrix", "20"); ?><br />
-   Only affects scroll smoothness. The panel refresh itself is handled by FPP.</p>
+   From 1 to 30. Only affects scroll smoothness. The panel refresh itself is handled by FPP.</p>
 <p>Accent color (hex): <?php PrintSettingTextSaved("AccentColor", 0, 0, 7, 7, "fpp-FlightMatrix", "#FFAA00"); ?>
    Text color (hex): <?php PrintSettingTextSaved("TextColor", 0, 0, 7, 7, "fpp-FlightMatrix", "#FFFFFF"); ?></p>
 <p><?php PrintSettingCheckbox("Show airline logos", "ShowLogos", 0, 0, "1", "0", "fpp-FlightMatrix", "", "1"); ?> <label for="ShowLogos">Show airline logos</label><br />
    Shown beside the main flight on walls with room for one, such as 3 wide x 3 tall.
    Takes effect on Restart.</p>
-<p>When no aircraft is in range: <?php PrintSettingSelect("IdleMode", "IdleMode", 0, 0, "blank", $idleModes, "fpp-FlightMatrix"); ?></p>
-<p>Clock format: <?php PrintSettingSelect("ClockFormat", "ClockFormat", 0, 0, "12", $clockFormats, "fpp-FlightMatrix"); ?><br />
-   Used by the clock idle mode. Takes effect on Restart.</p>
+<p>When no aircraft is in range: <?php PrintSettingSelect("IdleMode", "IdleMode", 0, 0, "release", $idleModes, "fpp-FlightMatrix"); ?><br />
+   Release lets a running sequence show between aircraft. Blank and clock cover it all the time.
+   The clock follows the time format in FPP's settings.</p>
 </fieldset>
 </div>
 
@@ -151,8 +140,8 @@ function flightmatrixCredentialField($name, $label) {
 <legend>Santa Tracker</legend>
 <p><?php PrintSettingCheckbox("Show Santa instead of flights", "SantaTracker", 0, 0, "1", "0", "fpp-FlightMatrix", "", "0"); ?> <label for="SantaTracker">Show Santa instead of flights</label><br />
    On Christmas Eve, follow Santa with NORAD Tracks Santa data: where he is, his next stop, how far
-   away he is and gifts delivered. The rest of the time, flights show as usual, so this can be left
-   on. Takes effect within about 10 seconds, no Restart needed. Ignores active hours.</p>
+   away he is and gifts delivered. The rest of the time, flights show as usual and NORAD is not
+   contacted, so this can be left on. Takes effect within about 10 seconds, no Restart needed. Ignores active hours.</p>
 <p><?php PrintSettingCheckbox("Play the Santa demo", "SantaDemo", 0, 0, "1", "0", "fpp-FlightMatrix", "", "0"); ?> <label for="SantaDemo">Play the Santa demo</label><br />
    Repeats about 8 minutes recorded from his 2026 flight, on any day of the year. Flights stay hidden
    until this is unticked. On Christmas Eve the real Santa takes over if the box above is ticked.</p>
@@ -175,7 +164,8 @@ function flightmatrixCredentialField($name, $label) {
    Do not go below 30 for a display that runs all day. OpenSky's authenticated budget is
    about 4000 requests/day, so polling faster than every ~22s exhausts it and the API starts
    returning 429 (the panel then shows OPENSKY LIMIT until the budget resets). 30s is the
-   floor; the daemon enforces it and backs off automatically if it ever gets rate-limited.</p>
+   lowest that is used and 3600 the highest, and it backs off automatically if it ever gets
+   rate-limited.</p>
 <p>Active hours:
    <?php PrintSettingSelect("ActiveStart", "ActiveStart", 0, 0, "", $timeOptions, "fpp-FlightMatrix"); ?>
    to
@@ -223,6 +213,10 @@ function flightmatrixCredentialField($name, $label) {
 <fieldset>
 <legend>Control</legend>
 <p><?php PrintSettingCheckbox("Start automatically when FPP starts", "AutoStart", 0, 0, "1", "0", "fpp-FlightMatrix", "", "0"); ?> <label for="AutoStart">Start automatically when FPP starts</label></p>
+<p><strong>Flights cover a running show.</strong> While FlightMatrix is running it takes over the matrix
+   whenever an aircraft is in range, even during a sequence. If this matrix is part of a show, leave the
+   box above unticked and use FPP's Scheduler to run the <em>FlightMatrix Stop</em> command before the
+   show and <em>FlightMatrix Start</em> after it.</p>
 <p>
 <input type="button" class="buttons" value="Start" onclick="flightmatrixControl('Start');">
 <input type="button" class="buttons" value="Stop" onclick="flightmatrixControl('Stop');">
@@ -231,7 +225,7 @@ function flightmatrixCredentialField($name, $label) {
 </p>
 <p>Settings above take effect on Restart. Test Pattern draws a labelled frame with fake
    flight data so you can check the overlay model geometry without waiting for an aircraft.
-   It stops flights; press Restart to bring them back.</p>
+   It clears itself after a minute. It stops flights; press Restart to bring them back.</p>
 <div id="flightmatrixControlResult"></div>
 </fieldset>
 </div>
@@ -343,30 +337,6 @@ function flightmatrixClearCache() {
         .fail(function (xhr) { $('#fwCacheResult').text(flightmatrixWhy(xhr)); });
 }
 
-function flightmatrixGeocode() {
-    var code = $.trim($('#fwZip').val());
-    if (code === '') {
-        $('#fwGeoResult').text('Enter a postal code first.');
-        return;
-    }
-    $('#fwGeoResult').text('Looking up...');
-    flightmatrixPost('geocode', { code: code, country: $('#Country').val() || 'us' })
-        .done(function (d) {
-            if (d.status === 'OK') {
-                // The endpoint has already saved these; mirror them into the
-                // form so the page matches what is on disk without a reload.
-                $('#Latitude').val(d.latitude);
-                $('#Longitude').val(d.longitude);
-                $('#fwGeoResult').text('Found ' + d.label + ' (' + d.latitude + ', ' + d.longitude + ')');
-            } else {
-                $('#fwGeoResult').text(d.message || 'Lookup failed.');
-            }
-        })
-        .fail(function (xhr) {
-            $('#fwGeoResult').text('Lookup failed: ' + flightmatrixWhy(xhr));
-        });
-}
-
 // The buttons run the same FPP commands playlists use. A command only gets things
 // going, so ask the status afterwards how it went.
 function flightmatrixControl(action) {
@@ -375,7 +345,7 @@ function flightmatrixControl(action) {
              data: JSON.stringify({ command: 'FlightMatrix ' + action, args: [] }) })
         .done(function () {
             if (action === 'Test Pattern')
-                result.text('The test pattern should appear within a few seconds. Press Restart for flights.');
+                result.text('The test pattern should appear within a few seconds and clears after a minute. Press Restart for flights.');
             else
                 flightmatrixAwait(action !== 'Stop', 15);
         })

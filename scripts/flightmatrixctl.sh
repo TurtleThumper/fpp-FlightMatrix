@@ -19,6 +19,7 @@ export MEDIADIR LOGDIR
 PLUGIN_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 DATA_DIR="${MEDIADIR}/plugindata/fpp-FlightMatrix"
 PIDFILE="${DATA_DIR}/daemon.pid"
+TESTPIDFILE="${DATA_DIR}/test.pid"
 LOGFILE="${LOGDIR}/plugin-fpp-FlightMatrix.log"
 PYTHON="$(command -v python3 || echo /usr/bin/python3)"
 
@@ -60,6 +61,7 @@ do_start() {
         echo "FlightMatrix already running (pid $(cat "$PIDFILE"))"
         return 0
     fi
+    stop_one "$TESTPIDFILE" || true
     cd "$PLUGIN_DIR" || exit 1
     hand_over_files
     # exec keeps the pid, so the one written here is the daemon's. The daemon
@@ -71,16 +73,13 @@ do_start() {
     echo "FlightMatrix starting"
 }
 
-do_stop() {
-    if ! is_running; then
-        rm -f "$PIDFILE"
-        echo "FlightMatrix not running"
-        return 0
-    fi
+# Tell the program in a pid file to finish. Fails if it was not running.
+stop_one() {
     local pid
-    pid="$(cat "$PIDFILE")"
-    rm -f "$PIDFILE"
-    # The daemon catches this and releases the overlay model before exiting.
+    pid="$(cat "$1" 2>/dev/null)"
+    rm -f "$1"
+    is_flightmatrix "$pid" || return 1
+    # The program catches this and releases the overlay model before exiting.
     kill "$pid" 2>/dev/null
     (
         for _ in $(seq 1 "$STOP_GRACE_SEC"); do
@@ -89,17 +88,28 @@ do_stop() {
         done
         kill -9 "$pid" 2>/dev/null
     ) < /dev/null > /dev/null 2>&1 &
-    echo "FlightMatrix stopping"
+}
+
+do_stop() {
+    local stopped=""
+    stop_one "$PIDFILE" && stopped=1
+    stop_one "$TESTPIDFILE" && stopped=1
+    if [ -n "$stopped" ]; then
+        echo "FlightMatrix stopping"
+    else
+        echo "FlightMatrix not running"
+    fi
 }
 
 do_test() {
-    # The pattern stays up until something else draws, so flights have to stop.
+    # One thing draws at a time, so flights have to stop. The pattern clears itself
+    # after a minute, or when anything here stops it.
     do_stop
     cd "$PLUGIN_DIR" || exit 1
     hand_over_files
-    export PYTHON LOGFILE
+    export TESTPIDFILE PYTHON LOGFILE
     as_fpp setsid bash -c \
-        'exec >> "$LOGFILE" 2>&1; exec "$PYTHON" -m flightmatrix.render --test-pattern' \
+        'exec >> "$LOGFILE" 2>&1; echo $$ > "$TESTPIDFILE"; exec "$PYTHON" -m flightmatrix.render --test-pattern' \
         < /dev/null > /dev/null 2>&1 &
     echo "Test pattern on its way"
 }

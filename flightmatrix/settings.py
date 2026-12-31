@@ -11,7 +11,10 @@ from __future__ import annotations
 import json
 import math
 import os
+from dataclasses import dataclass
 from pathlib import Path
+
+import requests
 
 PLUGIN_NAME = "fpp-FlightMatrix"
 
@@ -21,12 +24,21 @@ KM_PER_MILE = 1.609344
 # api.php has the same list.
 CREDENTIALS = ("OpenSkyClientId", "OpenSkyClientSecret", "AeroApiKey")
 
+FPP_API = "http://127.0.0.1/api"
+
+# In RAM. The state is rewritten at every poll, which would wear out an SD card.
+RUNTIME_DIR = Path("/dev/shm") / PLUGIN_NAME
+
+# Lowest and highest value used, whatever has been typed in.
+LIMITS = {
+    "Fps": (1, 30),
+    # OpenSky's authenticated budget is about 4000 requests a day, so anything under
+    # 22 seconds cannot run around the clock.
+    "PollIntervalSec": (30, 3600),
+}
+MAX_RADIUS_KM = 150 * KM_PER_MILE
+
 DEFAULTS = {
-    "ZipCode": "",
-    "Country": "us",
-    # Blank until the user says where they are. Nothing is looked up before that.
-    "Latitude": "",
-    "Longitude": "",
     # Distances are entered and displayed in Units; km is the internal canonical
     # unit because that is what the geometry and OpenSky both work in.
     "Units": "mi",
@@ -50,8 +62,8 @@ DEFAULTS = {
     "SantaTracker": "0",
     # Replay a recorded piece of his flight, on any day.
     "SantaDemo": "0",
-    "IdleMode": "blank",
-    "ClockFormat": "12",
+    # Sequences get the matrix back while nothing is overhead.
+    "IdleMode": "release",
     "OpenSkyClientId": "",
     "OpenSkyClientSecret": "",
     "PollIntervalSec": "30",
@@ -100,11 +112,24 @@ def cache_dir() -> Path:
 
 
 def state_file() -> Path:
-    return data_dir() / "state.json"
+    return RUNTIME_DIR / "state.json"
 
 
 def pid_file() -> Path:
     return data_dir() / "daemon.pid"
+
+
+def test_pid_file() -> Path:
+    return data_dir() / "test.pid"
+
+
+def forget_pid(path: Path) -> None:
+    """Remove a pid file, unless it already belongs to the next process."""
+    try:
+        if path.read_text(encoding="utf-8").strip() == str(os.getpid()):
+            path.unlink()
+    except OSError:
+        pass
 
 
 def credentials_file() -> Path:
@@ -135,6 +160,45 @@ def save_credentials(values: dict[str, str]) -> None:
 
 def settings_file() -> Path:
     return media_dir() / "config" / ("plugin." + PLUGIN_NAME)
+
+
+@dataclass(frozen=True)
+class FppSettings:
+    """The settings FPP itself has, so the plugin does not ask for them again."""
+    latitude: float
+    longitude: float
+    # Still where FPP starts out (Falcon, Colorado), so probably never set.
+    default_location: bool
+    clock_24: bool
+
+    @property
+    def located(self) -> bool:
+        return -90 <= self.latitude <= 90 and -180 <= self.longitude <= 180
+
+
+def read_fpp(session: requests.Session | None = None) -> FppSettings:
+    """Ask FPP. Raises RequestException or ValueError if it does not answer."""
+    def ask(name: str) -> tuple[str, str]:
+        resp = (session or requests).get(f"{FPP_API}/settings/{name}", timeout=5)
+        resp.raise_for_status()
+        info = resp.json()
+        if not isinstance(info, dict):
+            raise ValueError(f"FPP has no answer for {name}")
+        default = str(info.get("default", "")).strip()
+        # There is no value until the user saves one.
+        return str(info.get("value", "")).strip() or default, default
+
+    def number(text: str) -> float:
+        try:
+            return float(text)
+        except ValueError:
+            return math.nan
+
+    (lat, lat_default), (lon, lon_default) = ask("Latitude"), ask("Longitude")
+    return FppSettings(
+        number(lat), number(lon),
+        default_location=(number(lat), number(lon)) == (number(lat_default), number(lon_default)),
+        clock_24="%H" in ask("TimeFormat")[0])
 
 
 class Settings:
@@ -189,14 +253,20 @@ class Settings:
     def int(self, key: str, default: int = 0) -> int:
         try:
             return int(float(self.str(key)))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return default
 
     def float(self, key: str, default: float = 0.0) -> float:
         try:
-            return float(self.str(key))
+            value = float(self.str(key))
         except (TypeError, ValueError):
             return default
+        return value if math.isfinite(value) else default
+
+    def limited(self, key: str) -> int:
+        """A whole number, held to its LIMITS."""
+        low, high = LIMITS[key]
+        return max(low, min(high, self.int(key, int(DEFAULTS[key]))))
 
     def bool(self, key: str, default: bool = False) -> bool:
         value = self.str(key).strip().lower()
@@ -215,10 +285,6 @@ class Settings:
         value = self.str("OverlayModel").strip()
         return DEFAULTS["OverlayModel"] if value in ("", "-- none --") else value
 
-    def has_location(self) -> bool:
-        lat, lon = self.float("Latitude", math.nan), self.float("Longitude", math.nan)
-        return -90 <= lat <= 90 and -180 <= lon <= 180
-
     # -- units ------------------------------------------------------------
 
     def units(self) -> str:
@@ -236,12 +302,12 @@ class Settings:
         if not self.configured("Radius") and self.configured("RadiusKm"):
             legacy = self.float("RadiusKm", 0.0)
             if legacy > 0:
-                return legacy
+                return min(legacy, MAX_RADIUS_KM)
 
         value = self.float("Radius", 25.0)
         if value <= 0:
             return 40.0
-        return value * KM_PER_MILE if self.units() == "mi" else value
+        return min(value * KM_PER_MILE if self.units() == "mi" else value, MAX_RADIUS_KM)
 
     # -- active hours -----------------------------------------------------
 

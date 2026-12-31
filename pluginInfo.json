@@ -2,7 +2,7 @@
     "repoName": "fpp-FlightMatrix",
     "name": "FlightMatrix",
     "author": "Matthew Eccles (TurtleThumper)",
-    "description": "Shows aircraft flying near you on an LED matrix, using a Pixel Overlay Model. Aircraft positions come from OpenSky (opensky-network.org), which is sent the map area around your location and, if you add them, your OpenSky API client ID and secret. Optional: airline, route and aircraft type from FlightAware AeroAPI (aeroapi.flightaware.com), which needs your own FlightAware API key and is sent nearby flight numbers; finding your location from a postal code (api.zippopotam.us); and Santa's position on Christmas Eve (route.noradsanta.org). Flight numbers and routes seen are saved on this FPP for 30 days by default.",
+    "description": "Shows aircraft flying near you on an LED matrix, using a Pixel Overlay Model. Running it all day needs a free OpenSky account; without one, OpenSky's limit runs out in a few hours. Aircraft positions come from OpenSky (opensky-network.org), which is sent the map area around the location in your FPP settings and, if you add them, your OpenSky API client ID and secret. Optional: airline, route and aircraft type from FlightAware AeroAPI (aeroapi.flightaware.com), which needs your own FlightAware API key and is sent nearby flight numbers; and Santa's position on Christmas Eve (route.noradsanta.org, only contacted on December 24 and 25). Flight numbers and routes seen are saved on this FPP for 30 days by default.",
     "homeURL": "https://github.com/TurtleThumper/fpp-FlightMatrix",
     "srcURL": "https://github.com/TurtleThumper/fpp-FlightMatrix.git",
     "bugURL": "https://github.com/TurtleThumper/fpp-FlightMatrix/issues",
@@ -10,7 +10,7 @@
     "allowUpdates": 1,
     "releaseNotesStyle": "gitHistory",
     "privacy": {
-        "summary": "Asks OpenSky which aircraft are near the location you set and shows them on your panel. FlightAware, postal code and Santa lookups are optional.",
+        "summary": "Asks OpenSky which aircraft are near the location in your FPP settings and shows them on your panel. FlightAware and Santa lookups are optional.",
         "sends": [
             {
                 "to": "opensky-network.org",
@@ -31,15 +31,9 @@
                 "alwaysOn": false
             },
             {
-                "to": "api.zippopotam.us",
-                "what": "the postal code and country you enter",
-                "why": "to turn them into a map position",
-                "alwaysOn": false
-            },
-            {
                 "to": "route.noradsanta.org",
                 "what": "a request for Santa's route",
-                "why": "to show where Santa is",
+                "why": "to show where Santa is, on December 24 and 25 only",
                 "alwaysOn": false
             }
         ],

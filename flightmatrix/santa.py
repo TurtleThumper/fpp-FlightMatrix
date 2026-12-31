@@ -8,6 +8,9 @@ back to showing flights.
 The route is a list of 15-minute pieces, only named as they become useful:
 Santa.js says which piece covers when, and each piece carries Santa's positions,
 the stops either side of now, and the running count of gifts.
+
+NORAD is only asked on 24 and 25 December. Downloads are separate from locate(), so
+the daemon can do them in the background while it draws.
 """
 
 from __future__ import annotations
@@ -32,6 +35,10 @@ ROUTE_URL = "https://route.noradsanta.org/"
 INDEX_REFRESH_SEC = 1800
 RETRY_SEC = 60
 MAX_BYTES = 5_000_000
+
+INDEX = "Santa.js"
+# What a file that is not what we expect can raise.
+BAD_ROUTE = (ValueError, KeyError, TypeError, IndexError, AttributeError, ZeroDivisionError)
 
 _PIECE = re.compile(r"[A-Za-z0-9_-]+\.js")
 
@@ -98,6 +105,12 @@ def _plain(name: str) -> str:
     return unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
 
 
+def in_season(now: float) -> bool:
+    """24 or 25 December, UTC. The 2026 flight ran from 11:00 to 10:14 the next day."""
+    day = datetime.fromtimestamp(now, timezone.utc)
+    return day.month == 12 and day.day in (24, 25)
+
+
 class SantaTracker:
     def __init__(self, latitude: float, longitude: float,
                  session: requests.Session | None = None):
@@ -116,26 +129,41 @@ class SantaTracker:
 
     # -- data --------------------------------------------------------------
 
-    def _get(self, name: str) -> list[dict]:
+    def needed(self, now: float) -> str:
+        """The next file to download, or "" for nothing right now."""
+        if not in_season(now) or now < self._retry_at:
+            return ""
+        if not self._index or now - self._index_at > INDEX_REFRESH_SEC:
+            return INDEX
+        piece = (_during(self._index, now) or {}).get("string", "")
+        return piece if piece != self._piece else ""
+
+    def download(self, name: str) -> list[dict]:
+        """Fetch one file. Changes nothing here, so it can run in the background."""
+        if not _PIECE.fullmatch(name):
+            raise ValueError(f"unexpected route piece {name!r}")
         resp = self.session.get(ROUTE_URL + name, timeout=10)
         resp.raise_for_status()
         if len(resp.content) > MAX_BYTES:
             raise ValueError("route file is too big")
         return _unwrap(resp.content.decode("utf-8"))
 
-    def _refresh(self, now: float) -> None:
-        if not self._index or now - self._index_at > INDEX_REFRESH_SEC:
-            self._index = next(p["document"] for p in self._get("Santa.js") if "document" in p)
-            self._index_at = now
-        piece = (_during(self._index, now) or {}).get("string", "")
-        if piece == self._piece:
-            return
-        if not _PIECE.fullmatch(piece):
-            raise ValueError(f"unexpected route piece {piece!r}")
+    def accept(self, name: str, pieces: list[dict], now: float) -> None:
+        """Start using a downloaded file. Raises one of BAD_ROUTE if it makes no sense."""
+        if name == INDEX:
+            index = next((p["document"] for p in pieces if "document" in p), None)
+            if not isinstance(index, list) or not all(
+                    isinstance(e.get(key), str) for e in index for key in ("interval", "string")):
+                raise ValueError("route index is not a list")
+            self._index, self._index_at = index, now
+        else:
+            self._load(pieces)
+            self._piece = name
+            log.info("Loaded NORAD route piece %s", name)
 
-        self._load(self._get(piece))
-        self._piece = piece
-        log.info("Loaded NORAD route piece %s", piece)
+    def failed(self, now: float) -> None:
+        # Keep what we have: each piece runs on past its own 15 minutes.
+        self._retry_at = now + RETRY_SEC
 
     def _load(self, pieces: list[dict]) -> None:
         packets = {p.get("id"): p for p in pieces}
@@ -161,22 +189,13 @@ class SantaTracker:
 
     def locate(self, now: float) -> Santa | None:
         """Santa right now, or None when he is not flying or cannot be found."""
-        if now >= self._retry_at:
-            try:
-                self._refresh(now)
-            except (requests.RequestException, ValueError, KeyError, TypeError,
-                    AttributeError, StopIteration) as exc:
-                # Keep what we have: each piece runs on past its own 15 minutes.
-                self._retry_at = now + RETRY_SEC
-                log.warning("Could not update Santa's route: %s", exc)
-        return self._answer(now)
+        return self._answer(now) if in_season(now) else None
 
     def _answer(self, now: float) -> Santa | None:
         try:
             return self._work_out(now)
-        except (ValueError, KeyError, TypeError, IndexError, AttributeError,
-                ZeroDivisionError) as exc:
-            log.warning("Could not read Santa's route: %s", exc)
+        except BAD_ROUTE as exc:
+            log.debug("Could not read Santa's route: %s", exc)
             return None
 
     def _work_out(self, now: float) -> Santa | None:

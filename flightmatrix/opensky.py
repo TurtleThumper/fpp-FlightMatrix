@@ -33,12 +33,14 @@ def network_down(exc: requests.RequestException) -> bool:
         "Network is unreachable", "No route to host"))
 
 
-def describe_error(exc: requests.RequestException) -> str:
+def describe_error(exc: requests.RequestException,
+                   credential: str = "the OpenSky client ID and secret",
+                   denied: tuple[int, ...] = (400, 401, 403)) -> str:
     """What went wrong, in words. The exception's own text has the whole URL in it,
     and that says where the user lives."""
     if exc.response is not None:
         status = exc.response.status_code
-        hint = ", check the client ID and secret" if status in (400, 401, 403) else ""
+        hint = f", check {credential}" if status in denied else ""
         return f"HTTP {status}{hint}"
     if isinstance(exc, requests.exceptions.SSLError):
         return "secure connection failed, check this FPP's date and time"
@@ -111,13 +113,13 @@ class OpenSky:
     def __init__(self, auth: OpenSkyAuth, lat: float, lon: float, radius_km: float,
                  session: requests.Session | None = None):
         self.auth = auth
-        self.lat = lat
-        self.lon = lon
+        self.latitude = lat
+        self.longitude = lon
         self.radius_km = radius_km
         self.session = session or requests.Session()
 
     def fetch(self) -> list[Aircraft]:
-        lamin, lomin, lamax, lomax = bounding_box(self.lat, self.lon, self.radius_km)
+        lamin, lomin, lamax, lomax = bounding_box(self.latitude, self.longitude, self.radius_km)
         params = {"lamin": lamin, "lomin": lomin, "lamax": lamax, "lomax": lomax}
 
         resp = self.session.get(STATES_URL, params=params, headers=self.auth.headers(), timeout=20)

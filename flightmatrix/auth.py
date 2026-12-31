@@ -80,10 +80,11 @@ def _main() -> int:
     """Smoke test: python3 -m flightmatrix.auth"""
     import json
 
-    from .settings import Settings
+    from .settings import Settings, read_fpp
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     cfg = Settings.load()
+    fpp = read_fpp()
     auth = OpenSkyAuth(cfg.str("OpenSkyClientId"), cfg.str("OpenSkyClientSecret"))
 
     if auth.anonymous:
@@ -95,7 +96,7 @@ def _main() -> int:
 
     from .opensky import OpenSky
 
-    sky = OpenSky(auth, cfg.float("Latitude"), cfg.float("Longitude"), cfg.float("RadiusKm"))
+    sky = OpenSky(auth, fpp.latitude, fpp.longitude, cfg.radius_km())
     states = sky.fetch()
     print(f"{len(states)} aircraft in the bounding box")
     print(json.dumps([s.__dict__ for s in states[:5]], indent=2, default=str))

@@ -1,6 +1,7 @@
 <?php
 // FlightMatrix status page. Reads the state file the daemon writes on every poll
 // so the page stays cheap and never touches OpenSky or AeroAPI itself.
+require_once __DIR__ . '/location.php';
 ?>
 <div id="flightmatrixStatus" class="settings">
 <fieldset>
@@ -9,7 +10,7 @@
 <tbody>
 <tr><td>Daemon</td><td id="fwDaemon">checking...</td></tr>
 <tr><td>Overlay model</td><td id="fwModel">-</td></tr>
-<tr><td>Location</td><td id="fwLocation">-</td></tr>
+<tr><td>Location</td><td><?php flightmatrixLocation(); ?></td></tr>
 <tr><td>Tracking</td><td id="fwFlight">-</td></tr>
 <tr><td>Distance</td><td id="fwDistance">-</td></tr>
 <tr><td>Last OpenSky poll</td><td id="fwPoll">-</td></tr>
@@ -114,7 +115,6 @@ function flightmatrixRefreshStatus() {
                 flightmatrixPreview.model = model;
                 flightmatrixRefreshPreview();
             }
-            $('#fwLocation').text(d.location || '-');
             $('#fwFlight').text(d.flight || 'no aircraft in range');
             $('#fwDistance').text(d.distance || '-');
             $('#fwPoll').text(d.last_poll || '-');

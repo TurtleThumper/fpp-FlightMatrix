@@ -3,8 +3,8 @@
 The naive "nearest wins" rule flaps badly: two aircraft a similar distance out
 swap places every poll and the display becomes unreadable. So the current pick is
 sticky. It is only displaced by something meaningfully closer, and it survives a
-few polls of absence before being dropped, which also rides out the gaps in
-OpenSky coverage.
+missed poll before being dropped, which also rides out the gaps in OpenSky
+coverage.
 """
 
 from __future__ import annotations
@@ -18,8 +18,9 @@ from .render import airline_code
 
 # A challenger has to be this much closer before it takes the display over.
 SWITCH_MARGIN_KM = 5.0
-# How long the current aircraft may go unreported before it is dropped.
-GRACE_SEC = 30.0
+# How many poll intervals an aircraft may go unreported before it is dropped. Over
+# two, or it would be gone before the poll after a missed one could bring it back.
+HOLD_POLLS = 2.5
 
 # Operators whose callsigns look like an airline's (EJA512) but are not one, from
 # the FAA's list of designators. Anything not listed counts as an airline.
@@ -55,6 +56,8 @@ class SelectorConfig:
     # An airline in range always beats anything else, however close. Distance
     # still decides between two aircraft of the same kind.
     prefer_airlines: bool = False
+    # How long something may go unreported before it is dropped.
+    hold_sec: float = 30 * HOLD_POLLS
 
 
 class Selector:
@@ -90,6 +93,24 @@ class Selector:
         self._update_others(candidates, now)
         return self.current
 
+    def expire(self, now: float) -> bool:
+        """Drop whatever has gone unreported too long. True if anything changed.
+
+        Called between polls as well, since the next one can be half an hour away
+        when OpenSky is limiting us."""
+        changed = False
+        if self.others and now - self._others_seen > self.config.hold_sec:
+            self.others, changed = [], True
+        if self.current is not None and now - self._last_seen > self.config.hold_sec:
+            log.debug("Dropping %s, not seen for %.0fs", self._label(self.current), now - self._last_seen)
+            self.current, changed = None, True
+            if self.others:
+                self.current, self._last_seen = self.others.pop(0), self._others_seen
+        return changed
+
+    def forget(self) -> None:
+        self.current, self.others = None, []
+
     def _candidates(self, aircraft: list[Aircraft]) -> list[Aircraft]:
         candidates = [ac for ac in (self._annotate(a) for a in aircraft) if self._eligible(ac)]
         # Best first, which with prefer_airlines puts every airline ahead of the
@@ -102,11 +123,11 @@ class Selector:
 
     def _update_others(self, candidates: list[Aircraft], now: float) -> None:
         # An empty poll is as likely a failed one as an empty sky, so hold the
-        # list for the same grace period as the current aircraft.
+        # list for as long as the current aircraft.
         if candidates:
             self.others = candidates
             self._others_seen = now
-        elif now - self._others_seen > GRACE_SEC:
+        elif now - self._others_seen > self.config.hold_sec:
             self.others = []
         current = self.current.icao24 if self.current else None
         self.others = [a for a in self.others if a.icao24 != current]
@@ -118,7 +139,7 @@ class Selector:
             if still_there is not None:
                 self.current = still_there
                 self._last_seen = now
-            elif now - self._last_seen > GRACE_SEC:
+            elif now - self._last_seen > self.config.hold_sec:
                 log.debug("Dropping %s, not seen for %.0fs", self._label(self.current), now - self._last_seen)
                 self.current = None
 

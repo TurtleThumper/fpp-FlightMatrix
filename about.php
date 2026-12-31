@@ -15,8 +15,8 @@ except the API keys: each of those has its own <b>Save</b> button.</p>
     auto-created <code>LED Panels</code> model (the default). Verify the geometry:
     <code>curl -X PUT -d '{"RGB":[255,0,0]}' "http://localhost/api/overlays/model/LED%20Panels/fill"</code>
     should turn the whole panel red.</li>
-<li>Set your location: enter a <b>postal code</b> and press <b>Look Up</b>, or type
-    latitude/longitude directly.</li>
+<li>Check your location. It is FPP's own, under <a href="settings.php?tab=Localization">FPP Settings
+    &gt; Localization</a>. A new FPP says it is in Falcon, Colorado until you change it.</li>
 <li>Choose <b>units</b> (miles/km) and a <b>search radius</b>.</li>
 <li>Set the <b>altitude floor</b>. Low shows nearby general-aviation traffic (usually no
     route); ~10000 ft favors airliners, which carry airline, route and aircraft type.</li>
@@ -24,8 +24,8 @@ except the API keys: each of those has its own <b>Save</b> button.</p>
     Keep the poll interval at 30s or higher so you do not exhaust OpenSky's daily budget.</li>
 <li>Optionally set <b>active hours</b> so it only polls during waking hours (no API calls
     overnight; the panel shows OFF HOURS outside the window).</li>
-<li>Optionally tune the display: <b>brightness</b> (1-100%), <b>clock format</b> (12 or 24
-    hour), and what to show when nothing is overhead.</li>
+<li>Optionally tune the display: <b>brightness</b> (1-100%) and what to do when nothing is overhead:
+    release the matrix to sequences (the default), blank it, or show a clock.</li>
 <li>Optionally add a FlightAware AeroAPI key for airline, route and aircraft type.</li>
 <li>Press <b>Restart</b>. Tick <b>Start automatically when FPP starts</b> to survive reboots.</li>
 </ol>
@@ -45,11 +45,17 @@ Logos are the trademarks of their airlines and are used only to identify flights
 
 <h3>Santa Tracker</h3>
 <p>Tick <b>Show Santa instead of flights</b> on Setup to follow Santa on Christmas Eve using NORAD
-Tracks Santa data. Flights show as usual the rest of the year. <b>Play the Santa demo</b>
+Tracks Santa data. Flights show as usual the rest of the year, and
+NORAD is not contacted then. <b>Play the Santa demo</b>
 shows a recording of his 2026 flight on any day. Not affiliated with NORAD.</p>
 
 <h3>Panel preview</h3>
 <p><b>FlightMatrix - Status</b> shows the panel as FPP is driving it, refreshed every 10 seconds.</p>
+
+<h3>Sharing the matrix with a show</h3>
+<p><b>Flights cover a running show.</b> While FlightMatrix is running it takes over the matrix whenever an
+aircraft is in range, even during a sequence. Use FPP's Scheduler to run <b>FlightMatrix Stop</b> before
+the show and <b>FlightMatrix Start</b> after it.</p>
 
 <h3>Triggering from playlists</h3>
 <p>The plugin adds four FPP commands, <b>FlightMatrix Start</b>, <b>Stop</b>, <b>Restart</b> and

@@ -1,13 +1,12 @@
 """Push frames into an FPP Pixel Overlay Model.
 
-Each frame is one request to fppd, PUT /overlays/model/<name>/data, which FPP has
-had since 10.0. fppd does the drawing, so nothing here needs root or touches
+Each frame is one request to FPP's API, PUT /api/overlays/model/<name>/data, which
+FPP has had since 10.0. fppd does the drawing, so nothing here needs root or touches
 fppd's shared memory. target=overlay puts the frame in the model's overlay buffer,
 where FPP's own effects draw.
 
-Frames go straight to fppd's port through http.client. On a PocketBeagle driving
-192x96 that takes about 7 ms a frame. Through Apache and requests it is 37 ms and
-the whole board, which is too slow for 30 frames a second.
+Frames go through http.client on one open connection, which costs a small board much
+less per frame than requests does.
 """
 
 from __future__ import annotations
@@ -19,9 +18,9 @@ from urllib.parse import quote
 
 import requests
 
-FPP_API = "http://127.0.0.1/api"
-# Where Apache forwards /api/overlays to.
-FPPD_ADDRESS = ("127.0.0.1", 32322)
+from .settings import FPP_API
+
+FPP_ADDRESS = ("127.0.0.1", 80)
 PUSH_TIMEOUT_SEC = 5
 # A frame that has not changed is sent again this often, in case something else
 # drew on the model.
@@ -44,7 +43,7 @@ class OverlayOutput:
         self.model_path = quote(model, safe="")
         self.api_base = api_base.rstrip("/")
         self.session = session or requests.Session()
-        self._http = http.client.HTTPConnection(*FPPD_ADDRESS, timeout=PUSH_TIMEOUT_SEC)
+        self._http = http.client.HTTPConnection(*FPP_ADDRESS, timeout=PUSH_TIMEOUT_SEC)
         self._attached = False
         self._last_frame: bytes | None = None
         self._last_push = 0.0
@@ -195,7 +194,7 @@ class OverlayOutput:
 
         # No size in the request, so if the model has been resized fppd refuses the
         # frame and the caller reattaches. An RGBW model's white stays dark.
-        path = (f"/overlays/model/{self.model_path}/data"
+        path = (f"/api/overlays/model/{self.model_path}/data"
                 "?target=overlay&fmt=rgb&stopEffect=false")
         headers = {"Content-Type": "application/octet-stream"}
         for last_try in (False, True):
@@ -206,13 +205,14 @@ class OverlayOutput:
                 break
             except (OSError, http.client.HTTPException) as exc:
                 self._http.close()  # the next request opens a new connection
-                # fppd drops a connection nobody has used for a while. Only that is
+                # FPP closes a connection after so many frames or a quiet spell. Only that is
                 # worth another go; a timeout would just hold up drawing twice.
                 if last_try or not isinstance(exc, (ConnectionError, http.client.BadStatusLine)):
-                    raise requests.ConnectionError(f"fppd did not take a frame: {exc}") from exc
+                    raise requests.ConnectionError(f"FPP did not take a frame: {exc}") from exc
         if resp.status != 200:
-            raise requests.HTTPError(
-                f"fppd refused a frame ({resp.status}): {reply[:200].decode('utf-8', 'replace')}")
+            # fppd explains itself in JSON. Apache sends a page of HTML when fppd is down.
+            why = reply[:200].decode("utf-8", "replace") if reply[:1] == b"{" else "fppd is not answering"
+            raise requests.HTTPError(f"FPP refused a frame ({resp.status}): {why}")
 
     def __enter__(self) -> "OverlayOutput":
         self.open()

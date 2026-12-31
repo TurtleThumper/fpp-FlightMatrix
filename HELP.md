@@ -20,7 +20,7 @@ The log is `plugin-fpp-FlightMatrix.log`, in FPP's File Manager under Logs.
 | Panels in the wrong order or upside down | [Panels in the wrong place](#panels-in-the-wrong-place) |
 | `CHECK CLOCK`, `NO NETWORK`, `OPENSKY LIMIT`, `OFF HOURS`, `NO TRAFFIC` | [Messages on the panel](#messages-on-the-panel) |
 | Flights without a route | [Missing routes](#missing-routes) |
-| `SET LOCATION`, or Status says no location | [Set your location](#set-your-location) |
+| `SET LOCATION`, or flights from Colorado | [Set your location](#set-your-location) |
 | A button says FPP could not run the command | [Buttons do nothing](#buttons-do-nothing) |
 | Santa is not showing | [Santa Tracker](#santa-tracker) |
 | No airline logo | [Missing logos](#missing-logos) |
@@ -78,8 +78,8 @@ Models. FPP creates `LED Panels` itself once a panel output is set up and enable
 
 Press **Test Pattern** on the Setup page. The corners should be red top left, green top right,
 blue bottom left and white bottom right. If they are not, correct the panel order or orientation
-on FPP's LED Panels page. It stops flights while it shows; press **Restart** to bring
-them back.
+on FPP's LED Panels page. The pattern clears itself after a minute. It stops flights; press
+**Restart** to bring them back.
 
 ### Text is tiny, or does not fill the wall
 
@@ -96,7 +96,7 @@ These appear when the idle mode is set to show a clock.
 | `NO TRAFFIC` | Nothing in range | Widen the radius or altitude band if you expected something |
 | `OFF HOURS` | Outside your active hours | Change the active hours on Setup |
 | `OPENSKY LIMIT` | OpenSky's daily budget is used up | Wait for it to reset, keep the poll interval at 30 or more, and set active hours |
-| `NO NETWORK` | The FPP cannot reach the internet | Check its cable or Wi-Fi, and your router. Flights come back by themselves within about a minute |
+| `NO NETWORK` | The FPP cannot reach the internet | Check its cable or Wi-Fi, and your router. Flights come back by themselves, within about 5 minutes |
 | `CHECK CLOCK` | The FPP's date is wrong, so secure connections fail | In FPP Settings > Time, set the NTP server to a plain hostname such as `pool.ntp.org`, without `https://` |
 
 `CHECK CLOCK` can also show briefly after power-up, until the clock syncs.
@@ -105,8 +105,18 @@ These appear when the idle mode is set to show a clock.
 
 ### Set your location
 
-FlightMatrix does nothing until it knows where you are. On the Setup page, enter a postal code and
-press **Look Up**, or type the coordinates, then press **Restart**.
+FlightMatrix uses FPP's own location. Set the latitude and longitude in **FPP Settings > Localization**,
+which has a lookup button. The display follows within about a minute. A new FPP says it is in Falcon,
+Colorado until you change that, so you would see aircraft from there.
+
+Versions before 1.6.0 had their own location on the Setup page. It is no longer used, so check that
+FPP's is right after updating.
+
+### Flights cover my show
+
+While FlightMatrix is running it takes over the matrix whenever an aircraft is in range, even during a
+sequence. Schedule the **FlightMatrix Stop** command before the show and **FlightMatrix Start** after it.
+Between aircraft, sequences only show if the Setup page's idle setting is **Release back to sequences**.
 
 ### Buttons do nothing
 
@@ -128,6 +138,7 @@ backup, make new keys with OpenSky and FlightAware.
 
 - Routes come from FlightAware AeroAPI. Without a key and **Enable AeroAPI lookups** ticked, you
   get callsign, altitude, speed and distance only.
+- If **Last error** on the Status page names FlightAware, start there. HTTP 401 means the API key is wrong.
 - Private aircraft usually have no filed route.
 - Once the daily lookup cap is reached, new flights show no route until midnight.
 - On walls that list nearby flights, routes fill in one per second. A narrow list has no room for
@@ -161,7 +172,7 @@ it showed. A long **Cache TTL** can keep an old schedule alive, so 30 days is a 
 
 ### No flights at all
 
-Check **Last error** on the Status page, then the location, search radius and altitude band on
+Check **Last error** on the Status page, then the location FPP has, and the search radius and altitude band on
 Setup. Without OpenSky credentials you only get about 400 requests a day, which runs out quickly.
 
 ## After an FPP OS upgrade

@@ -10,7 +10,6 @@
 function getEndpointsfppFlightMatrix() {
     return array(
         array('method' => 'GET',  'endpoint' => 'status',      'callback' => 'fppFlightMatrixStatus'),
-        array('method' => 'POST', 'endpoint' => 'geocode',     'callback' => 'fppFlightMatrixGeocode'),
         array('method' => 'GET',  'endpoint' => 'credentials', 'callback' => 'fppFlightMatrixGetCredentials'),
         array('method' => 'POST', 'endpoint' => 'credentials', 'callback' => 'fppFlightMatrixSetCredentials'),
         array('method' => 'POST', 'endpoint' => 'clearcache',  'callback' => 'fppFlightMatrixClearCache'),
@@ -32,23 +31,6 @@ function fppFlightMatrixBody() {
     return is_array($body) ? $body : array();
 }
 
-function fppFlightMatrixLocationLabel() {
-    $zip = ReadSettingFromFile('ZipCode', 'fpp-FlightMatrix');
-    $lat = ReadSettingFromFile('Latitude', 'fpp-FlightMatrix');
-    $lon = ReadSettingFromFile('Longitude', 'fpp-FlightMatrix');
-    $place = ReadSettingFromFile('PlaceLabel', 'fpp-FlightMatrix');
-
-    if ($lat === false || $lat === '' || $lon === false || $lon === '')
-        return 'not set';
-
-    $label = '';
-    if ($place !== false && $place !== '')
-        $label = $place;
-    if ($zip !== false && $zip !== '')
-        $label = $label === '' ? $zip : $label . ' (' . $zip . ')';
-    return $label === '' ? $lat . ', ' . $lon : $label;
-}
-
 // GET status
 function fppFlightMatrixStatus() {
     // ReadSettingFromFile returns false for an unset key or a missing settings
@@ -60,7 +42,6 @@ function fppFlightMatrixStatus() {
         'overlay_model' => in_array($model, array(false, '', '-- none --'), true) ? 'LED Panels' : $model,
         'flight' => '',
         'distance' => '',
-        'location' => fppFlightMatrixLocationLabel(),
         'last_poll' => '',
         'token_expires' => '',
         'aero_queries_today' => 0,
@@ -68,7 +49,7 @@ function fppFlightMatrixStatus() {
         'last_error' => ''
     );
 
-    $state = json_decode((string)@file_get_contents(fppFlightMatrixDataDir() . '/state.json'), true);
+    $state = json_decode((string)@file_get_contents('/dev/shm/fpp-FlightMatrix/state.json'), true);
     if (is_array($state))
         $result = array_merge($result, $state);
 
@@ -83,37 +64,6 @@ function fppFlightMatrixStatus() {
     $result['pid'] = $running ? $pid : 0;
 
     return json($result);
-}
-
-/**
- * POST geocode  {"code": "84075", "country": "us"}
- *
- * Resolves a postal code to a position and stores it in the plugin settings. The
- * lookup itself is in flightmatrix/geocode.py, which also checks both values.
- */
-function fppFlightMatrixGeocode() {
-    global $settings;
-    $body = fppFlightMatrixBody();
-    $code = isset($body['code']) && is_string($body['code']) ? $body['code'] : '';
-    $country = isset($body['country']) && is_string($body['country']) ? $body['country'] : 'us';
-
-    $output = array();
-    exec('cd ' . escapeshellarg($settings['pluginDirectory'] . '/fpp-FlightMatrix')
-         . ' && python3 -m flightmatrix.geocode ' . escapeshellarg($code) . ' '
-         . escapeshellarg($country) . ' 2>/dev/null', $output);
-
-    $found = json_decode(implode("\n", $output), true);
-    if (!is_array($found) || !isset($found['status']))
-        return fppFlightMatrixError(500, 'The lookup did not run. Check that python3-requests is installed.');
-    if ($found['status'] !== 'OK')
-        return json($found);
-
-    foreach (array('Latitude' => 'latitude', 'Longitude' => 'longitude',
-                   'ZipCode' => 'postal_code', 'PlaceLabel' => 'label') as $setting => $key) {
-        if (!WriteSettingToFile($setting, (string)$found[$key], 'fpp-FlightMatrix'))
-            return fppFlightMatrixError(500, 'Found it, but the settings could not be saved.');
-    }
-    return json($found);
 }
 
 // The same list is in flightmatrix/settings.py.

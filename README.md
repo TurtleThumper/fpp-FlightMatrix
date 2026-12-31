@@ -27,11 +27,11 @@ Each frame is one request to FPP's overlay API, which has taken whole frames sin
 PUT /api/overlays/model/<name>/data?target=overlay     body: width * height * 3 bytes of RGB
 ```
 
-fppd does the drawing. The daemon sends frames straight to fppd's own port (32322) over one open
-connection rather than through Apache, which is where `/api/overlays` ends up anyway. Measured on a
-PocketBeagle with a 192x96 wall: about 7 ms a frame direct, against 37 ms through Apache with
-`requests`, which cannot keep up with 30 frames a second. A frame that has not changed is only sent
-once a second.
+FPP does the drawing. Frames go through FPP's API on one connection that stays open. Measured on a
+PocketBeagle with a 192x96 wall: about 15 ms a frame, so 30 frames a second fits. A frame that has not
+changed is only sent once a second.
+
+Web lookups run on a background thread, so scrolling carries on while one is in progress.
 
 Nothing here restarts `fppd` or touches channel data directly. Set the model state back to
 Disabled and sequences take the panel straight back.
@@ -96,8 +96,8 @@ Santa: where he was last seen, his next stop and countdown, how far away he is a
 direction, his speed, and the gifts delivered. It takes effect within about 10 seconds.
 
 He only takes over while NORAD has him in the air. The rest of the year flights show as usual, so
-the box can stay ticked. While he is showing, no OpenSky or AeroAPI calls are made, and active hours
-are ignored.
+the box can stay ticked: NORAD's server is only contacted on December 24 and 25 (UTC). While he is
+showing, no OpenSky or AeroAPI calls are made, and active hours are ignored.
 
 **Demo:** tick **Play the Santa demo** to see it on any other day. It repeats 7 minutes 45 seconds
 of his real 2026 flight, from Ottawa to Toronto, with distances worked out from your location. Untick
@@ -137,17 +137,13 @@ most.
 
 ## Install
 
-In FPP, open **Content Setup > Plugin Manager**, find FlightMatrix and press **Install**. Until it is
-listed there, paste this address into the box at the top of that page:
-
-```
-https://raw.githubusercontent.com/TurtleThumper/fpp-FlightMatrix/refs/heads/main/pluginInfo.json
-```
+In FPP, open **Content Setup > Plugin Manager**, find FlightMatrix and press **Install**.
 
 FPP installs the only dependency, `python3-requests`. The renderer is stdlib-only on purpose.
 
 Uninstalling removes the settings, API keys and saved flights as well, so looking flights up again
-uses new AeroAPI queries. **Reinstall** keeps them on FPP 10.4 and later.
+uses new AeroAPI queries. On FPP 10.4 and later, **Reinstall** keeps them, and starts the display again
+if it was running.
 
 ## Setup
 
@@ -162,10 +158,10 @@ you leave them, except the API keys: each of those has its own **Save** button.
    ```
    Whole panel red, then one green pixel in the corner you expect. If it lands elsewhere the
    model's orientation or start corner is wrong. (Model names with spaces must be URL-encoded.)
-2. **Location.** Enter a postal code and press **Look Up** (uses zippopotam.us, free, no key),
-   or type latitude/longitude directly. Look Up writes the coordinates into the settings; the
-   daemon never geocodes at runtime.
-3. **Units and radius.** Miles or kilometers, and how far out to look. Changing the unit does
+2. **Location.** FlightMatrix uses the latitude and longitude in **FPP Settings > Localization**, which
+   has its own lookup button. A new FPP says it is in Falcon, Colorado until you change that, and the
+   Setup page warns you when it still does. Changes are picked up within about a minute.
+3. **Units and radius.** Miles or kilometers, and how far out to look, up to 150 miles (241 km). Changing the unit does
    not convert the number, so re-enter it.
 4. **Altitude floor.** This is the dial that decides what you see. Low (500 ft) shows
    everything including nearby general-aviation traffic, which usually has no filed route so
@@ -182,32 +178,37 @@ you leave them, except the API keys: each of those has its own **Save** button.
 6. **Active hours (optional).** Pick a local start and end time to only poll during waking
    hours. Outside the window it makes no API calls and the panel shows OFF HOURS. Leave the
    start on "Always on" to poll around the clock. Overnight windows (e.g. 6 AM to 2 AM) work.
-7. **Display (optional).** Set brightness (1-100%), the clock format (12 or 24 hour), and what
-   to show when nothing is overhead (blank / clock / release).
+7. **Display (optional).** Set brightness (1-100%) and what to do when nothing is overhead: release
+   the matrix to sequences (the default), blank it, or show a clock. The clock follows the time format
+   in FPP's settings.
 8. **AeroAPI (optional).** A FlightAware AeroAPI key adds airline name, origin/destination
    and aircraft type. Without it you still get callsign, altitude, speed, distance and
    bearing. GA aircraft have no filed route even with AeroAPI on.
 9. Press **Restart**. Tick **Start automatically when FPP starts** if you want it to survive
    a reboot.
 
+### Sharing the matrix with a show
+
+**Flights cover a running show.** While FlightMatrix is running it takes over the matrix whenever an
+aircraft is in range, even during a sequence. With the idle setting on release, sequences show between
+aircraft; blank and clock cover them all the time. For a show, use FPP's Scheduler to run the
+**FlightMatrix Stop** command before it and **FlightMatrix Start** after it.
+
 ## Verify
 
 ```bash
-# geometry, with labelled corner markers and fake flight data (stops flights)
+# geometry, with labelled corner markers and fake flight data (stops flights, clears after a minute)
 scripts/flightmatrixctl.sh test
 
 # OpenSky credentials and a live bounding-box query
 python3 -m flightmatrix.auth
-
-# postal-code lookup
-python3 -m flightmatrix.geocode 84075 us
 
 # renderer with no panel involved: writes a PNG, 64x32 unless told otherwise
 python3 -m flightmatrix.render --dump /tmp/frame.png
 python3 -m flightmatrix.render --dump /tmp/scrolled.png --seconds 3
 python3 -m flightmatrix.render --dump /tmp/wall.png --width 320 --height 192
 
-# offline test suite, 161 tests, no network and no FPP
+# offline test suite, no network and no FPP
 python3 -m unittest discover -s tests -t .
 ```
 
@@ -248,7 +249,8 @@ Watch **Status > FlightMatrix - Status** for queries used today.
 OpenSky's authenticated budget is about 4000 requests/day, so polling faster than every ~22s
 exhausts it and the API returns 429. The poll interval is therefore floored at 30s (the daemon
 enforces it even if the setting is lower), and on a 429 it backs off for the window OpenSky
-asks for instead of hammering. When it is being throttled the panel shows OPENSKY LIMIT rather
+asks for instead of hammering. When OpenSky cannot be reached at all, retries slow down to one every
+5 minutes. When it is being throttled the panel shows OPENSKY LIMIT rather
 than pretending the sky is empty. **Active hours** stretch this further: a 7 AM to 11 PM window
 is 16h of polling instead of 24h, and overnight it spends nothing.
 
@@ -268,28 +270,29 @@ Stored in `/home/fpp/media/config/plugin.fpp-FlightMatrix`:
 | Key | Meaning |
 |---|---|
 | `OverlayModel` | Pixel Overlay Model name (default `LED Panels`) |
-| `ZipCode`, `Country`, `PlaceLabel` | last postal-code lookup (Country is a zippopotam.us code) |
-| `Latitude`, `Longitude` | home position, decimal degrees |
 | `Units` | `mi` or `km` |
-| `Radius` | search radius, in `Units` (legacy `RadiusKm` still honoured) |
+| `Radius` | search radius, in `Units`, at most 150 miles (legacy `RadiusKm` still honoured) |
 | `AltFloorFt`, `AltCeilingFt` | altitude band to show |
 | `PreferAirlines` | `1` puts airlines ahead of small planes, however close; default `0` |
-| `Fps` | render frame rate (scroll smoothness only) |
+| `Fps` | render frame rate, 1 to 30 (scroll smoothness only) |
 | `Brightness` | output brightness 1-100% (default 100); dims everything FlightMatrix draws |
 | `AccentColor`, `TextColor` | hex colors |
 | `ShowLogos` | `1` shows airline logos on walls with room (default), `0` turns them off |
-| `SantaTracker` | `1` shows Santa instead of flights while NORAD tracks him; default `0` |
+| `SantaTracker` | `1` shows Santa instead of flights while NORAD tracks him on Christmas Eve; default `0` |
 | `SantaDemo` | `1` repeats a recorded piece of his flight on any day; default `0` |
-| `IdleMode` | `blank`, `clock`, or `release` when nothing is in range |
-| `ClockFormat` | `12` (7:40 PM) or `24` (19:40) for the clock idle mode (default `12`) |
-| `PollIntervalSec` | OpenSky poll cadence; floored at 30 (see below) |
+| `IdleMode` | `release` (default), `blank` or `clock` when nothing is in range |
+| `PollIntervalSec` | OpenSky poll cadence, 30 to 3600 (see Lookup limits) |
 | `ActiveStart`, `ActiveEnd` | local `HH:MM` window to poll within; empty = always on |
 | `AeroApiEnabled`, `AeroApiDailyCap`, `AeroApiCacheDays`, `AeroApiMaxEntries` | AeroAPI (see Lookup limits) |
 | `AutoStart` | start the daemon when fppd starts |
 
+The location and the 12 or 24 hour clock are FPP's own settings (`Latitude`, `Longitude`, `TimeFormat`),
+read through its API.
+
 FPP lets anyone on the network read that file, so the API keys are not in it. They are in
 `/home/fpp/media/plugindata/fpp-FlightMatrix/credentials.json`, readable only by FPP itself, along with
-the flight cache and the daemon's state. The Setup page can replace or remove a key but never shows
+the flight cache. What the Status page shows is in `/dev/shm/fpp-FlightMatrix/`, in RAM, to spare the SD
+card. The Setup page can replace or remove a key but never shows
 one. Keys saved by versions before 1.4.0 are moved there on update.
 
 ## Layout of the repo
@@ -297,9 +300,10 @@ one. Keys saved by versions before 1.4.0 are moved there on update.
 ```
 pluginInfo.json           FPP plugin manifest
 menu.inc                  status / content / help menu entries
-content.php               settings page (auto-saving fields + zip lookup + controls)
+content.php               settings page (auto-saving fields + controls)
 status.php                runtime status from the daemon's state file, plus the panel preview
-api.php                   /api/plugin/fpp-FlightMatrix/{status,credentials,geocode,clearcache}
+location.php              shows which location is in use, on both pages
+api.php                   /api/plugin/fpp-FlightMatrix/{status,credentials,clearcache}
 about.php                 help page
 HELP.md                   known problems and fixes
 commands/                 FlightMatrix Start / Stop / Restart / Test Pattern, also used by the Setup page
@@ -309,10 +313,9 @@ scripts/fpp_install.sh    moves files from older versions, restarts a running da
 scripts/postStart.sh      autostart with fppd, if enabled in settings
 scripts/fpp_uninstall.sh  removes everything, unless FPP says it is a reinstall
 scripts/preStop.sh        release the overlay model before fppd goes down
-flightmatrix/settings.py    reads FPP's plugin settings file; unit + radius conversion
+flightmatrix/settings.py    reads the plugin's settings file and FPP's location; limits and units
 flightmatrix/migrate.py     moves keys and files left by versions before 1.4.0
 flightmatrix/turn.py        lets one thing draw on the panel at a time
-flightmatrix/geocode.py     postal code -> lat/lon (zippopotam.us)
 flightmatrix/auth.py        OpenSky OAuth2 tokens
 flightmatrix/opensky.py     state vectors; swap this module for a dump1090 feed later
 flightmatrix/selector.py    which aircraft to show, with hysteresis
@@ -325,9 +328,11 @@ flightmatrix/legs.py        which leg of a flight number is the one overhead
 flightmatrix/airports.csv   airport positions, from OurAirports (public domain)
 flightmatrix/font.py        the bitmap fonts and bearing arrows
 flightmatrix/render.py      frame composition, stdlib only
-flightmatrix/output.py      sends frames to fppd
+flightmatrix/output.py      sends frames to FPP
+flightmatrix/worker.py      runs web lookups beside the display
+flightmatrix/problems.py    what is wrong now, logged once
 flightmatrix/daemon.py      the loop
-tests/                    offline tests (174)
+tests/                    offline tests
 ```
 
 ## FPP compatibility notes
@@ -347,8 +352,8 @@ Learned on 9.5.3 and 10.x. The plugin now supports FPP 10.0 and later:
   over and returns; a lock keeps an outgoing and an incoming daemon from drawing at once.
 - **Plugin `api.php` files are all `require_once`d into one process.** Two files declaring the
   same function name is a fatal that takes down the *entire* FPP API, not just the plugin.
-  The install script therefore keeps backups **outside** the plugins directory
-  (`/home/fpp/media/plugin-backups`), never as a `.bak` sibling inside it.
+  If you back up the plugin folder by hand, keep the copy **outside** the plugins directory, never as
+  a `.bak` sibling inside it.
 - **`PrintSettingText` does not save**; only `PrintSettingTextSaved` wires the auto-save.
   Every text field here uses the saving variant.
 - **`PrintSettingSelect` saves the array value and displays the key**, so the model dropdown
@@ -358,7 +363,7 @@ Learned on 9.5.3 and 10.x. The plugin now supports FPP 10.0 and later:
 
 - The 4x5 font is uppercase only. Anything else renders as a blank.
 - OpenSky positions lag several seconds and coverage has gaps; the selector holds an
-  aircraft for 30 seconds without a report to ride that out.
+  aircraft for two and a half poll intervals (75 seconds at the default) to ride that out.
 - GA aircraft usually have no filed route, so their route line shows origin airport or
   registration country even with AeroAPI on. Raise the altitude floor to favor airliners.
 

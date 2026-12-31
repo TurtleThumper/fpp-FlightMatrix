@@ -30,6 +30,8 @@ SCROLL_GAP_PX = 8
 # characters are actually readable.
 SCROLL_PAUSE_SEC = 1.5
 SCROLL_PX_PER_SEC = 12.0
+# How long the test pattern stays up.
+TEST_PATTERN_SEC = 60
 
 COMPASS_POINTS = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
 
@@ -652,6 +654,55 @@ class Renderer:
         return self._paint(ops)
 
 
+def _show_test_pattern(seconds: float = TEST_PATTERN_SEC) -> int:
+    """Put the test pattern on the panel for a while, then hand the panel back.
+
+    Stop, and FPP going down, end it early with SIGTERM."""
+    import signal
+
+    import requests
+
+    from .output import OverlayError, OverlayOutput
+    from .settings import Settings, forget_pid, test_pid_file
+    from .turn import take
+
+    def leave(*_):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)  # let the clean-up finish
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM, leave)
+
+    out = None
+    enabled = False
+    try:
+        turn = take()  # held until this process exits
+        if turn is None:
+            print("The panel is still in use, so no test pattern was drawn.")
+            return 1
+        out = OverlayOutput(Settings.load().overlay_model())
+        out.open()
+        frame = Renderer(out.width, out.height).render_test_pattern()
+        enabled = True
+        out.enable()
+        print(f"Showing the test pattern on '{out.model}' ({out.width}x{out.height}) "
+              f"for {seconds:.0f} seconds", flush=True)
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            out.push(frame)
+            time.sleep(min(1.0, seconds))
+        return 0
+    except (OverlayError, requests.RequestException) as exc:
+        print(f"The test pattern could not be shown: {exc}")
+        return 1
+    finally:
+        if enabled:
+            try:
+                out.clear()
+                out.disable()
+            except requests.RequestException as exc:
+                print(f"Could not release the overlay model: {exc}")
+        forget_pid(test_pid_file())
+
+
 def _main() -> int:
     """python3 -m flightmatrix.render [--dump FILE] [--test-pattern]"""
     import argparse
@@ -661,7 +712,7 @@ def _main() -> int:
     parser.add_argument("--dump", metavar="FILE",
                         help="write a PNG instead of touching the panel")
     parser.add_argument("--test-pattern", action="store_true",
-                        help="push a geometry test pattern to the overlay model")
+                        help="show a geometry test pattern on the panel for a minute")
     parser.add_argument("--width", type=int, default=64)
     parser.add_argument("--height", type=int, default=32)
     parser.add_argument("--seconds", type=float, default=0.0,
@@ -695,25 +746,7 @@ def _main() -> int:
         return 0
 
     if args.test_pattern:
-        from .output import OverlayOutput
-        from .settings import Settings
-        from .turn import take
-
-        turn = take()  # held until this process exits
-        if turn is None:
-            print("The panel is still in use, so no test pattern was drawn.")
-            return 1
-        cfg = Settings.load()
-        out = OverlayOutput(cfg.overlay_model())
-        out.open()
-        renderer = Renderer(out.width, out.height)
-        out.enable()
-        out.push(renderer.render_test_pattern())
-        print(f"Test pattern pushed to '{cfg.str('OverlayModel')}' "
-              f"({out.width}x{out.height}). It stays until the daemon or a "
-              f"sequence overwrites it.")
-        out.close()
-        return 0
+        return _show_test_pattern()
 
     parser.print_help()
     return 1

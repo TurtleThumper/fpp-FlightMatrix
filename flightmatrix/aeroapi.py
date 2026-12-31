@@ -66,6 +66,15 @@ class AeroAPI:
         self.enabled = enabled and bool(self.api_key)
         self.session = session or requests.Session()
         self._counter_file = cache_dir / "query-count.json"
+        # Why the last lookup failed, for the Status page. Empty once one works.
+        self.last_error = ""
+
+    @staticmethod
+    def _save(path: Path, data: dict) -> None:
+        # Swapped in whole: the display reads these while lookups write them.
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data), encoding="utf-8")
+        tmp.replace(path)
 
     # -- daily cap ---------------------------------------------------------
 
@@ -81,9 +90,7 @@ class AeroAPI:
     def _bump_counter(self) -> None:
         count = self.queries_today() + 1
         try:
-            self._counter_file.write_text(
-                json.dumps({"date": date.today().isoformat(), "count": count}),
-                encoding="utf-8")
+            self._save(self._counter_file, {"date": date.today().isoformat(), "count": count})
         except OSError:
             log.warning("Could not update the AeroAPI query counter")
 
@@ -110,9 +117,8 @@ class AeroAPI:
 
     def _write_cache(self, callsign: str, legs: list[Leg]) -> None:
         try:
-            self._cache_path(callsign).write_text(
-                json.dumps({"fetched": time.time(), "legs": [asdict(leg) for leg in legs]}),
-                encoding="utf-8")
+            self._save(self._cache_path(callsign),
+                       {"fetched": time.time(), "legs": [asdict(leg) for leg in legs]})
         except OSError:
             log.warning("Could not write the AeroAPI cache for %s", callsign)
             return
@@ -196,10 +202,12 @@ class AeroAPI:
                 resp.raise_for_status()
                 legs = self._parse(resp.json().get("flights") or [])
         except requests.RequestException as exc:
-            log.warning("AeroAPI lookup failed: %s", describe_error(exc))
+            # The daemon logs this, once rather than for every flight.
+            self.last_error = describe_error(exc, "the FlightAware API key", (401, 403))
             # Do not cache a transport failure as a miss.
             return self.cached(ac)
 
+        self.last_error = ""
         self._write_cache(callsign, legs)
         info = self.cached(ac)
         if legs and not info.found:
